@@ -89,6 +89,9 @@ object ArtFx {
     /** Length of glitch [i], 60..120 ms. */
     fun durationMs(i: Int, seed: Int = 7): Long = 60L + (unit(i * 2L + 1 + seed) * 60.0).toLong()
 
+    /** Glitch number [i], starting at [startMs] on the schedule (the same one [glitchAt] walks). */
+    fun glitch(i: Int, startMs: Long, seed: Int = 7): Glitch = Glitch(startMs, durationMs(i, seed), mix(i.toLong() + seed).toInt())
+
     /** The glitch active at [timeMs], or null between glitches. */
     fun glitchAt(timeMs: Long, seed: Int = 7): Glitch? {
         if (timeMs < 0) return null

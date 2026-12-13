@@ -116,11 +116,12 @@ fun PaneHost(
     extras: OniExtras,
 ) {
     val items = remember { Pane.entries.map { HudStripItem(it.label, it.number, it.segment) } }
+    val position = LocalPlaybackPosition.current
     HudPaneScaffold(
         items = items,
         selected = pane.ordinal,
         onSelect = { a.selectPane(Pane.entries[it]) },
-        deckBar = if (player.hasItem) deckBarState(player, ui.playContext, a) else null,
+        deckBar = if (player.hasItem) deckBarState(player, ui.playContext, a, position?.let { s -> { s.longValue } }) else null,
         deckHiddenOnPage = Pane.Now.ordinal,
         onDeckOpen = { a.selectPane(Pane.Now) },
         footer = { NowHint(a) },

@@ -5,11 +5,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import android.os.SystemClock
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
@@ -26,9 +32,10 @@ import com.oni3xe.chromekit.LocalReduceMotion
 import com.oni3xe.chromekit.systemReduceMotion
 
 /**
- * Faint scanlines drifting slowly over the album art, with a short glitch every few seconds.
- * The clock is read only inside the draw lambda, so frames redraw without recomposing the screen.
- * [pinnedMs] pins a frame for screenshots.
+ * Faint scanlines over the album art, with a short glitch every few seconds.
+ * The scanlines are static and cached as one path per size. Only a glitch needs frames: a scheduler sleeps until the
+ * next one, drives frames for its ~100 ms and sleeps again, so the art is not redrawn 60 times a second for nothing.
+ * The clock and the active glitch are read only inside the draw lambda. [pinnedMs] pins a frame for screenshots.
  */
 @Composable
 fun Modifier.artFx(pinnedMs: Long?): Modifier {
@@ -39,48 +46,71 @@ fun Modifier.artFx(pinnedMs: Long?): Modifier {
     val state by lifecycle.currentStateFlow.collectAsStateWithLifecycle()
     val visible = state.isAtLeast(Lifecycle.State.STARTED)
     val motion = ArtFx.motionAllowed(scale, reduce, visible) && pinnedMs == null
+    // Milliseconds on the glitch schedule, and the glitch running now (null between glitches).
     val clock = remember { mutableLongStateOf(pinnedMs ?: 0L) }
+    val active = remember { mutableStateOf(pinnedMs?.let { ArtFx.glitchAt(it) }) }
     LaunchedEffect(motion, pinnedMs) {
-        if (pinnedMs != null) { clock.longValue = pinnedMs; return@LaunchedEffect }
-        while (motion) withFrameMillis { clock.longValue = it }
+        if (pinnedMs != null) { clock.longValue = pinnedMs; active.value = ArtFx.glitchAt(pinnedMs); return@LaunchedEffect }
+        active.value = null
+        if (!motion) return@LaunchedEffect
+        val origin = SystemClock.uptimeMillis()
+        var i = 0
+        var t = 0L
+        while (true) {
+            val start = t + ArtFx.gapMs(i)
+            val g = ArtFx.glitch(i, start)
+            val wait = origin + start - SystemClock.uptimeMillis()
+            if (wait > 0) delay(wait)
+            clock.longValue = start
+            active.value = g
+            do {
+                withFrameMillis { clock.longValue = start + (SystemClock.uptimeMillis() - (origin + start)) }
+            } while (clock.longValue < start + g.durationMs)
+            active.value = null
+            t = start + g.durationMs
+            i++
+        }
     }
     val red = CybrTheme.tokens.colors.red
     val cyan = CybrTheme.tokens.colors.cyan
-    return drawWithContent {
-        drawContent()
-        clipRect {
-            val time = clock.longValue
+    return drawWithCache {
+        val lines = Path().apply {
             var y = 0f
-            while (y < size.height) {
-                drawRect(Color.Black.copy(alpha = ArtFx.SCANLINE_ALPHA), Offset(0f, y), Size(size.width, 1f))
-                y += 3.dp.toPx()
-            }
-            val g = if (ArtFx.glitchAllowed(scale, reduce, visible) || pinnedMs != null) ArtFx.glitchAt(time) else null
-            if (g != null) {
-                val progress = ((time - g.startMs).toFloat() / g.durationMs).coerceIn(0f, 1f)
-                for (sl in ArtFx.slices(g)) {
-                    val h = sl.heightDp.dp.toPx().coerceAtLeast(2f)
-                    val top = sl.top * (size.height - h)
-                    val dx = sl.dxDp.dp.toPx()
-                    val split = sl.splitDp.dp.toPx()
-                    // The art slice itself, shifted sideways.
-                    clipRect(left = 0f, top = top, right = size.width, bottom = top + h) {
-                        translate(left = dx) { this@drawWithContent.drawContent() }
-                        // Chromatic split: accent-tinted copies of the same slice, offset either side.
-                        // Accent split copies: the art slice itself, shifted a little either side, tinted red / cyan.
-                        translate(left = dx - split) {
-                            this@drawWithContent.drawContent()
-                            drawRect(red.copy(alpha = 0.22f * (1f - progress * 0.5f)), Offset(0f, top), Size(size.width, h), blendMode = BlendMode.Plus)
+            val step = 3.dp.toPx()
+            while (y < size.height) { addRect(Rect(0f, y, size.width, y + 1f)); y += step }
+        }
+        val scan = Color.Black.copy(alpha = ArtFx.SCANLINE_ALPHA)
+        onDrawWithContent {
+            drawContent()
+            clipRect {
+                drawPath(lines, scan)
+                val g = active.value
+                if (g != null) {
+                    val time = clock.longValue
+                    val progress = ((time - g.startMs).toFloat() / g.durationMs).coerceIn(0f, 1f)
+                    for (sl in ArtFx.slices(g)) {
+                        val h = sl.heightDp.dp.toPx().coerceAtLeast(2f)
+                        val top = sl.top * (size.height - h)
+                        val dx = sl.dxDp.dp.toPx()
+                        val split = sl.splitDp.dp.toPx()
+                        // The art slice itself, shifted sideways.
+                        clipRect(left = 0f, top = top, right = size.width, bottom = top + h) {
+                            translate(left = dx) { this@onDrawWithContent.drawContent() }
+                            // Chromatic split: accent-tinted copies of the same slice, offset either side.
+                            translate(left = dx - split) {
+                                this@onDrawWithContent.drawContent()
+                                drawRect(red.copy(alpha = 0.22f * (1f - progress * 0.5f)), Offset(0f, top), Size(size.width, h), blendMode = BlendMode.Plus)
+                            }
+                            translate(left = dx + split) {
+                                this@onDrawWithContent.drawContent()
+                                drawRect(cyan.copy(alpha = 0.22f * (1f - progress * 0.5f)), Offset(0f, top), Size(size.width, h), blendMode = BlendMode.Plus)
+                            }
                         }
-                        translate(left = dx + split) {
-                            this@drawWithContent.drawContent()
-                            drawRect(cyan.copy(alpha = 0.22f * (1f - progress * 0.5f)), Offset(0f, top), Size(size.width, h), blendMode = BlendMode.Plus)
-                        }
+                        drawLine(cyan.copy(alpha = 0.35f), Offset(0f, top), Offset(size.width, top), 1f)
                     }
-                    drawLine(cyan.copy(alpha = 0.35f), Offset(0f, top), Offset(size.width, top), 1f)
+                    // Quick tear flicker at the start of the glitch.
+                    if (progress < 0.25f) drawRect(cyan.copy(alpha = 0.05f))
                 }
-                // Quick tear flicker at the start of the glitch.
-                if (progress < 0.25f) drawRect(cyan.copy(alpha = 0.05f))
             }
         }
     }

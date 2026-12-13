@@ -36,7 +36,7 @@ Requirements: JDK 21 and Android SDK platform 37.
 ```bash
 git clone --recurse-submodules https://github.com/Oni3xe/OniPlayer.git
 cd OniPlayer
-./gradlew assembleDebug         # APK in app/build/outputs/apk/debug/
+./gradlew assembleDebug         # APK in app/build/outputs/apk/debug/ (id com.oni3xe.oniplayer.debug, "OniPlayer dev": installs next to the release)
 ./gradlew testDebugUnitTest     # unit and screenshot tests
 ./gradlew lintDebug             # lint
 ```

@@ -163,6 +163,10 @@ class HudDeckBarState(
     val leading: (@Composable () -> Unit)? = null,
     val actions: List<HudDeckAction> = emptyList(),
     val contentDescription: String = "Deck bar",
+    /** Read lazily by the bar, so a ticking value redraws only the bar's eyebrow, never the screen that built the state. */
+    val eyebrowNow: (() -> String?)? = null,
+    /** Read in the bar's draw phase: a ticking progress redraws the dashes only. */
+    val progressNow: (() -> Float?)? = null,
 )
 
 /** Deck bar metrics (dp). The bar is [Height] tall including its 1dp frame and sits [InsetH] / [InsetV] inside the window. */
@@ -215,7 +219,7 @@ fun HudDeckBar(state: HudDeckBarState, onOpen: () -> Unit, modifier: Modifier = 
                 Modifier.weight(1f).padding(start = t.spacing.l, end = t.spacing.s, top = 8.dp, bottom = 14.dp),
                 verticalArrangement = Arrangement.Center,
             ) {
-                if (state.eyebrow != null) Text(state.eyebrow, style = t.type.data.copy(fontSize = 9.sp), color = t.colors.cyanDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                DeckEyebrow(state)
                 Text(state.title, style = t.type.title.copy(fontSize = 16.sp), color = t.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (state.subtitle != null) Text(state.subtitle.uppercase(), style = t.type.caption.copy(fontSize = 11.sp, letterSpacing = 1.2.sp), color = t.colors.cyan, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -227,8 +231,7 @@ fun HudDeckBar(state: HudDeckBarState, onOpen: () -> Unit, modifier: Modifier = 
         }
         // The hint sits over the actions' column, above the buttons, so it never shares a line with the text.
         if (state.hint != null) Text(state.hint, style = t.type.data.copy(fontSize = 8.sp), color = t.colors.cyanDim, maxLines = 1, softWrap = false, modifier = Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = t.spacing.m))
-        state.progress?.let { frac ->
-            val f = frac.coerceIn(0f, 1f)
+        if (state.progress != null || state.progressNow != null) {
             Box(
                 Modifier
                     .align(Alignment.BottomStart)
@@ -236,6 +239,7 @@ fun HudDeckBar(state: HudDeckBarState, onOpen: () -> Unit, modifier: Modifier = 
                     .padding(start = inner + HudDeckDefaults.ProgressInset, end = HudDeckDefaults.ProgressInset, bottom = 5.dp)
                     .height(HudDeckDefaults.ProgressHeight)
                     .drawBehind {
+                        val f = (state.progressNow?.invoke() ?: state.progress ?: 0f).coerceIn(0f, 1f)
                         val dash = 6.dp.toPx()
                         val gap = 2.dp.toPx()
                         var x = 0f
@@ -247,6 +251,14 @@ fun HudDeckBar(state: HudDeckBarState, onOpen: () -> Unit, modifier: Modifier = 
             )
         }
     }
+}
+
+/** The deck bar's first line. It reads [HudDeckBarState.eyebrowNow] here, so a tick recomposes only this text. */
+@Composable
+private fun DeckEyebrow(state: HudDeckBarState) {
+    val t = CybrTheme.tokens
+    val text = state.eyebrowNow?.invoke() ?: state.eyebrow
+    if (text != null) Text(text, style = t.type.data.copy(fontSize = 9.sp), color = t.colors.cyanDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 /** Shared-transition maths, pure. */

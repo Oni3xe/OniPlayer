@@ -50,6 +50,16 @@ object ArtCache {
         cache.snapshot().keys.filter { it.startsWith("$uri@") }.forEach { cache.remove(it) }
     }
 
+    /**
+     * Art decodes run here: a few at a time, so a fast scroll through a long list cannot start dozens of metadata
+     * reads at once and fight the player and the UI for the CPU and the storage provider.
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val decoder = Dispatchers.IO.limitedParallelism(3)
+
+    /** The cached bitmap for [uri] at [maxPx], or null: lets a row draw its art on the first frame instead of after a thread hop. */
+    fun peek(uri: String, maxPx: Int): Bitmap? = cache.get("$uri@$maxPx")
+
     fun load(context: Context, uri: String, maxPx: Int): Bitmap? {
         val key = "$uri@$maxPx"
         cache.get(key)?.let { return it }
@@ -82,8 +92,8 @@ object ArtCache {
 fun AlbumArt(uri: String?, modifier: Modifier = Modifier, maxPx: Int = 256, square: Boolean = false) {
     val context = LocalContext.current
     val gen = ArtCache.generation.intValue
-    val art by produceState<ImageBitmap?>(null, uri, maxPx, gen) {
-        value = if (uri == null) null else withContext(Dispatchers.IO) {
+    val art by produceState(uri?.let { ArtCache.peek(it, maxPx)?.asImageBitmap() }, uri, maxPx, gen) {
+        value = if (uri == null) null else ArtCache.peek(uri, maxPx)?.asImageBitmap() ?: withContext(ArtCache.decoder) {
             runCatching { ArtCache.load(context, uri, maxPx)?.asImageBitmap() }.getOrNull()
         }
     }

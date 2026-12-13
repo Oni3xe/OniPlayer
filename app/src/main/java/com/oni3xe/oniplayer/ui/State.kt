@@ -1,5 +1,7 @@
 package com.oni3xe.oniplayer.ui
 
+import androidx.compose.runtime.LongState
+import androidx.compose.runtime.staticCompositionLocalOf
 import com.oni3xe.oniplayer.data.Playlist
 import com.oni3xe.oniplayer.data.PlaylistItem
 import com.oni3xe.oniplayer.data.Track
@@ -110,7 +112,13 @@ data class ExportUi(val listId: Long, val options: ExportOptions = ExportOptions
 
 /** The Now Playing spectrum: live levels, or null for the styled fallback. [prompt] shows the mic rationale chip. */
 data class VisualUi(
+    /** A fixed frame (previews and screenshots); live sessions leave it null and use [levelsNow]. */
     val levels: FloatArray? = null,
+    /**
+     * The live band levels, read lazily. Only draw lambdas may call it: it reads snapshot state, so a frame
+     * redraws the visualizer and never recomposes the screen. Keep the lambda stable (remember it).
+     */
+    val levelsNow: (() -> FloatArray?)? = null,
     val live: Boolean = false,
     val prompt: Boolean = false,
     val denied: Boolean = false,
@@ -119,7 +127,10 @@ data class VisualUi(
     /** True while the RECORD_AUDIO explanation is shown. */
     val explain: Boolean = false,
     val granted: Boolean = false,
-)
+) {
+    /** The current frame: the live feed when there is one, else the fixed [levels]. */
+    fun latest(): FloatArray? = levelsNow?.invoke() ?: levels
+}
 
 /** Everything beyond the v1 state that the redesigned screens read; defaults keep tests and previews short. */
 data class OniExtras(
@@ -176,6 +187,12 @@ data class PlayerUi(
 ) {
     val hasItem: Boolean get() = uri != null
 }
+
+/**
+ * Playback position as snapshot state. It ticks twice a second, so only the seek bar and the deck bar read it
+ * (in their own scope or a draw lambda); the screens never do. Null (tests, previews) falls back to [PlayerUi.positionMs].
+ */
+val LocalPlaybackPosition = staticCompositionLocalOf<LongState?> { null }
 
 /** Every UI action. Defaults are no-ops so previews and screenshot tests can pass `object : OniActions {}`. */
 interface OniActions {

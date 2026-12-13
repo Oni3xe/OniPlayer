@@ -101,23 +101,31 @@ fun averageKbps(sizeBytes: Long, durationMs: Long): Int = if (sizeBytes <= 1 || 
  * What the deck bar shows for the player: cover, state + elapsed + list context, title, artist, a
  * play/pause and a next button, the dashed progress. The bar itself is the generic [HudDeckBar].
  */
-fun deckBarState(p: PlayerUi, context: PlayContext?, a: OniActions): HudDeckBarState = HudDeckBarState(
+fun deckBarState(p: PlayerUi, context: PlayContext?, a: OniActions, position: (() -> Long)? = null): HudDeckBarState {
+    // The tick is read lazily (by the bar's own eyebrow text and its draw lambda), never while building the state.
+    val now = position ?: { p.positionMs }
+    val tail = context?.let { " · " + it.label.uppercase() } ?: ""
+    return HudDeckBarState(
     title = p.title,
     subtitle = p.artist,
-    eyebrow = (if (p.isPlaying) "> PLAYING" else "|| PAUSED") + " · " + formatClock(p.positionMs) + (context?.let { " · " + it.label.uppercase() } ?: ""),
+    eyebrow = (if (p.isPlaying) "> PLAYING" else "|| PAUSED") + " · " + formatClock(p.positionMs) + tail,
     progress = SeekMath.fractionOf(p.positionMs, p.durationMs),
+    eyebrowNow = { (if (p.isPlaying) "> PLAYING" else "|| PAUSED") + " · " + formatClock(now()) + tail },
+    progressNow = { SeekMath.fractionOf(now(), p.durationMs) },
     hint = "^ EXPAND",
     leading = { AlbumArt(p.uri, Modifier.fillMaxSize(), maxPx = 192) },
     actions = listOf(
         HudDeckAction(if (p.isPlaying) "Pause" else "Play", a::togglePlay, filled = true, width = 48.dp) { c -> if (p.isPlaying) glyphPause(c) else glyphPlay(c) },
         HudDeckAction("Next track", a::next, width = 40.dp) { c -> glyphNext(c) },
     ),
-)
+    )
+}
 
 /** The deck bar under browse-type detail pages (the panes share one bar, see [PaneHost]); tap or swipe up opens NOW. */
 @Composable
 fun MiniPlayer(p: PlayerUi, a: OniActions, context: PlayContext? = null) {
-    HudDeckBar(deckBarState(p, context, a), onOpen = { a.selectPane(Pane.Now) })
+    val position = LocalPlaybackPosition.current
+    HudDeckBar(deckBarState(p, context, a, position?.let { s -> { s.longValue } }), onOpen = { a.selectPane(Pane.Now) })
 }
 
 /**
@@ -156,39 +164,19 @@ fun NowPlayingScreen(p: PlayerUi, a: OniActions, ui: AppUi = AppUi(), lib: Libra
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val art = (maxWidth * 0.60f).coerceAtMost(400.dp)
                 val fanW = maxWidth - art
-                val live = extras.visual.live && extras.visual.levels != null && !paused && !reduce
+                val live = extras.visual.live && !paused && !reduce
                 val mode = when {
                     paused -> SpectrumMode.Frozen
                     live -> SpectrumMode.Live
                     reduce -> SpectrumMode.Still
                     else -> SpectrumMode.Simulated
                 }
+                // Nothing below reads the feed or the clock while composing: the visualizers read them in their draw
+                // lambdas ([VizFrame]), so a feed frame or clock tick redraws the visualizer and recomposes nothing.
                 val clock = rememberSpectrumClock(running = mode == SpectrumMode.Simulated, pinnedMs = extras.frameMs)
-                var lastLevels by remember { mutableStateOf<FloatArray?>(null) }
-                var peaks by remember { mutableStateOf<FloatArray?>(null) }
-                // Remembered per frame: a fresh array every recomposition would restart the peak effect forever.
-                val liveLevels = extras.visual.levels
-                val levels = remember(mode, clock, liveLevels) {
-                    when (mode) {
-                        SpectrumMode.Live -> liveLevels!!
-                        SpectrumMode.Simulated -> Spectrum.simulated(clock)
-                        SpectrumMode.Still -> Spectrum.simulated(0)
-                        SpectrumMode.Frozen -> Spectrum.frozen(lastLevels)
-                    }
-                }
-                LaunchedEffect(levels, mode) {
-                    if (mode != SpectrumMode.Frozen) {
-                        lastLevels = levels
-                        peaks = Spectrum.peaks(peaks, levels)
-                    }
-                }
-                // Shared feed smoothing for the waveform modes (attack fast, decay slow).
-                var waveSmooth by remember { mutableStateOf<FloatArray?>(null) }
-                val waveLevels = remember(levels) { VisualFeed.smooth(waveSmooth, levels).also { waveSmooth = it } }
-                val style = extras.visual.style
-                val waveCols = remember(waveLevels, style) {
-                    if (style == VizStyle.WaveOutline) VisualFeed.outline(levels) else VisualFeed.bars(waveLevels, 20)
-                }
+                val vis = extras.visual
+                val frame = remember(vis.levelsNow, vis.levels, clock) { VizFrame(liveNow = { vis.latest() }, clockNow = { clock.longValue }) }
+                val style = vis.style
                 val liveTag = if (mode == SpectrumMode.Live) "LIVE" else if (mode == SpectrumMode.Simulated) "SIM" else null
                 val label = when (style) {
                     VizStyle.Glow -> "GLOW · " + (liveTag ?: if (mode == SpectrumMode.Frozen) "FROZEN" else "STILL")
@@ -216,18 +204,16 @@ fun NowPlayingScreen(p: PlayerUi, a: OniActions, ui: AppUi = AppUi(), lib: Libra
                         val fanMod = Modifier.fillMaxWidth().height(topDp + art)
                         when (style) {
                             VizStyle.Spectrum -> SpectrumFan(
-                                levels, if (mode == SpectrumMode.Frozen) Spectrum.frozen(peaks) else peaks, mode,
-                                0f, topDp.value, art.value, cornerDp, label, glow = mode != SpectrumMode.Frozen && mode != SpectrumMode.Still,
-                                fanMod,
+                                frame, mode, 0f, topDp.value, art.value, cornerDp, label,
+                                glow = mode != SpectrumMode.Frozen && mode != SpectrumMode.Still, modifier = fanMod,
                             )
                             VizStyle.Glow -> EdgeGlow(
-                                { levels }, topDp.value, art.value,
-                                running = !paused && !reduce && extras.frameMs == null, pinnedMs = extras.frameMs,
+                                frame, mode, topDp.value, art.value,
+                                running = mode == SpectrumMode.Live, pinnedMs = extras.frameMs,
                                 description = label, modifier = fanMod,
                             )
                             VizStyle.WaveOutline, VizStyle.WaveBars -> WaveVisual(
-                                waveCols,
-                                topDp.value, art.value, style == VizStyle.WaveOutline, fanMod,
+                                frame, mode, topDp.value, art.value, style == VizStyle.WaveOutline, fanMod,
                             )
                             VizStyle.None -> Unit
                         }
@@ -284,22 +270,7 @@ fun NowPlayingScreen(p: PlayerUi, a: OniActions, ui: AppUi = AppUi(), lib: Libra
                 }
                 if (bits.isNotEmpty()) Text(bits.joinToString("  ·  "), style = t.type.data.copy(fontSize = 10.sp), color = t.colors.cyanDim, modifier = Modifier.padding(top = t.spacing.m))
             }
-            // Seek
-            var preview by remember { mutableStateOf<Float?>(null) }
-            val dur = p.durationMs.coerceAtLeast(0)
-            val frac = SeekMath.fractionOf(p.positionMs, dur)
-            WaveSeekBar(
-                frac, seed = p.uri ?: "", paused = paused,
-                onCommit = { f -> preview = null; if (dur > 0) a.seekTo(SeekMath.positionMs(f, dur)) },
-                onDrag = { preview = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = t.spacing.s),
-            )
-            val shown = preview?.let { SeekMath.positionMs(it, dur) } ?: p.positionMs
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(formatClock(shown), style = t.type.data, color = if (paused) t.colors.cyanDim else t.colors.cyan)
-                Text((if (paused) "HOLD" else "" + SeekMath.percent(shown, dur) + "%") + " · " + (if (dur > 0) formatClock(dur) else "--:--"), style = t.type.data.copy(fontSize = 10.5.sp), color = t.colors.disabled)
-                Text(if (dur > 0) "-" + formatClock(SeekMath.remainingMs(shown, dur)) else "--:--", style = t.type.data, color = t.colors.textMuted)
-            }
+            NowSeek(p, a, paused)
             // Transport (352dp at full size; scaled down to fit narrow windows)
             BoxWithConstraints(Modifier.fillMaxWidth().padding(top = t.spacing.xl)) {
             val k = ((maxWidth - 16.dp) / 352.dp).coerceIn(0.6f, 1f)
@@ -336,6 +307,31 @@ fun NowPlayingScreen(p: PlayerUi, a: OniActions, ui: AppUi = AppUi(), lib: Libra
             }
             UpNext(p, a, Modifier.padding(horizontal = 12.dp, vertical = t.spacing.l))
         }
+    }
+}
+
+/**
+ * The seek bar and the clock row. The position ticks twice a second, so it is read here (and only here), which keeps
+ * the tick inside this small scope instead of recomposing the whole screen.
+ */
+@Composable
+private fun NowSeek(p: PlayerUi, a: OniActions, paused: Boolean) {
+    val t = CybrTheme.tokens
+    var preview by remember { mutableStateOf<Float?>(null) }
+    val dur = p.durationMs.coerceAtLeast(0)
+    val position = LocalPlaybackPosition.current?.longValue ?: p.positionMs
+    val frac = SeekMath.fractionOf(position, dur)
+    WaveSeekBar(
+        frac, seed = p.uri ?: "", paused = paused,
+        onCommit = { f -> preview = null; if (dur > 0) a.seekTo(SeekMath.positionMs(f, dur)) },
+        onDrag = { preview = it },
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = t.spacing.s),
+    )
+    val shown = preview?.let { SeekMath.positionMs(it, dur) } ?: position
+    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text(formatClock(shown), style = t.type.data, color = if (paused) t.colors.cyanDim else t.colors.cyan)
+        Text((if (paused) "HOLD" else "" + SeekMath.percent(shown, dur) + "%") + " · " + (if (dur > 0) formatClock(dur) else "--:--"), style = t.type.data.copy(fontSize = 10.5.sp), color = t.colors.disabled)
+        Text(if (dur > 0) "-" + formatClock(SeekMath.remainingMs(shown, dur)) else "--:--", style = t.type.data, color = t.colors.textMuted)
     }
 }
 
