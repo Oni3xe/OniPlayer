@@ -35,8 +35,7 @@ class GlitchPolishTest {
     @Test fun scanlinesStayFaintAndOnePixel() {
         assertTrue(ArtFx.SCANLINE_ALPHA in 0.05f..0.08f)
         val src = File("src/main/java/com/oni3xe/oniplayer/ui/ArtFxOverlay.kt").readText()
-        // One pixel high, every 3 dp, cached as a single path per size.
-        assertTrue(src.contains("Rect(0f, y, size.width, y + 1f)"))
+        assertTrue(src.contains("Size(size.width, 1f)"))
     }
 
     @Test fun noGrayBlocksAndReduceMotionGate() {

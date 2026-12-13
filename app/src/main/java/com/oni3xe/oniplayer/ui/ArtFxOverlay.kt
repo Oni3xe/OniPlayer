@@ -8,8 +8,6 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import android.os.SystemClock
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.remember
@@ -33,7 +31,7 @@ import com.oni3xe.chromekit.systemReduceMotion
 
 /**
  * Faint scanlines over the album art, with a short glitch every few seconds.
- * The scanlines are static and cached as one path per size. Only a glitch needs frames: a scheduler sleeps until the
+ * The scanlines are static (plain rects, one pixel high, as before). Only a glitch needs frames: a scheduler sleeps until the
  * next one, drives frames for its ~100 ms and sleeps again, so the art is not redrawn 60 times a second for nothing.
  * The clock and the active glitch are read only inside the draw lambda. [pinnedMs] pins a frame for screenshots.
  */
@@ -74,16 +72,13 @@ fun Modifier.artFx(pinnedMs: Long?): Modifier {
     val red = CybrTheme.tokens.colors.red
     val cyan = CybrTheme.tokens.colors.cyan
     return drawWithCache {
-        val lines = Path().apply {
-            var y = 0f
-            val step = 3.dp.toPx()
-            while (y < size.height) { addRect(Rect(0f, y, size.width, y + 1f)); y += step }
-        }
+        val step = 3.dp.toPx()
         val scan = Color.Black.copy(alpha = ArtFx.SCANLINE_ALPHA)
         onDrawWithContent {
             drawContent()
             clipRect {
-                drawPath(lines, scan)
+                var y = 0f
+                while (y < size.height) { drawRect(scan, Offset(0f, y), Size(size.width, 1f)); y += step }
                 val g = active.value
                 if (g != null) {
                     val time = clock.longValue

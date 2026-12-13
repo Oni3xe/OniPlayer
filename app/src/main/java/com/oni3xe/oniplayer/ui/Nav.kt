@@ -1,5 +1,6 @@
 package com.oni3xe.oniplayer.ui
 
+import com.oni3xe.oniplayer.BuildConfig
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -120,7 +121,7 @@ fun PaneHost(
     HudPaneScaffold(
         items = items,
         selected = pane.ordinal,
-        onSelect = { a.selectPane(Pane.entries[it]) },
+        onSelect = { if (BuildConfig.DEBUG) UiDiag.mark("TAB " + Pane.entries[it].label); a.selectPane(Pane.entries[it]) },
         deckBar = if (player.hasItem) deckBarState(player, ui.playContext, a, position?.let { s -> { s.longValue } }) else null,
         deckHiddenOnPage = Pane.Now.ordinal,
         onDeckOpen = { a.selectPane(Pane.Now) },

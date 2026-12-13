@@ -17,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +58,10 @@ object ArtCache {
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val decoder = Dispatchers.IO.limitedParallelism(3)
 
+    /** Thumbnails queue on [decoder]; the big art (Now Playing, one at a time) never waits behind a row's decode. */
+    fun dispatcherFor(maxPx: Int) = if (maxPx <= THUMB_MAX_PX) decoder else Dispatchers.IO
+    const val THUMB_MAX_PX = 256
+
     /** The cached bitmap for [uri] at [maxPx], or null: lets a row draw its art on the first frame instead of after a thread hop. */
     fun peek(uri: String, maxPx: Int): Bitmap? = cache.get("$uri@$maxPx")
 
@@ -92,8 +97,9 @@ object ArtCache {
 fun AlbumArt(uri: String?, modifier: Modifier = Modifier, maxPx: Int = 256, square: Boolean = false) {
     val context = LocalContext.current
     val gen = ArtCache.generation.intValue
-    val art by produceState(uri?.let { ArtCache.peek(it, maxPx)?.asImageBitmap() }, uri, maxPx, gen) {
-        value = if (uri == null) null else ArtCache.peek(uri, maxPx)?.asImageBitmap() ?: withContext(ArtCache.decoder) {
+    val cached = remember(uri, maxPx, gen) { uri?.let { ArtCache.peek(it, maxPx)?.asImageBitmap() } }
+    val art by produceState(cached, uri, maxPx, gen) {
+        value = if (uri == null) null else cached ?: withContext(ArtCache.dispatcherFor(maxPx)) {
             runCatching { ArtCache.load(context, uri, maxPx)?.asImageBitmap() }.getOrNull()
         }
     }

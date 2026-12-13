@@ -8,6 +8,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LongState
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -93,6 +94,7 @@ fun SpectrumFan(
     val dim = mode == SpectrumMode.Frozen
     Box(
         modifier
+            .graphicsLayer()
             .semantics { contentDescription = "Spectrum"; stateDescription = description }
             .drawWithCache {
                 if (artSize <= 0f) return@drawWithCache onDrawBehind { }
@@ -270,6 +272,7 @@ fun EdgeGlow(
     val accent = t.colors.red
     Box(
         modifier
+            .graphicsLayer()
             .semantics { contentDescription = "Glow"; stateDescription = description }
             .drawBehind {
                 val top = artTop.dp.toPx()
@@ -343,6 +346,7 @@ fun WaveVisual(
     val down = remember { Path() }
     Box(
         modifier
+            .graphicsLayer()
             .semantics { contentDescription = if (outline) "Waveform outline" else "Waveform bars" }
             .drawBehind {
                 val levels = frame.levels(mode)
@@ -428,6 +432,7 @@ fun HorizontalBars(
     val dim = mode == SpectrumMode.Frozen
     Box(
         modifier
+            .graphicsLayer()
             .semantics { contentDescription = "Horizontal bars"; stateDescription = description }
             .drawWithCache {
                 val bars = HBarsGeometry.layout(
