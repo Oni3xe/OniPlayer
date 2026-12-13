@@ -58,6 +58,11 @@ android {
     }
 
     buildTypes {
+        // The phone has the signed release build. A debug build with the same id cannot install over it (different
+        // key), so it gets its own id and label and both can live side by side (own data, own permissions).
+        debug {
+            applicationIdSuffix = ".debug"
+        }
         release {
             signingConfigs.findByName("release")?.let { signingConfig = it }
             isMinifyEnabled = false
