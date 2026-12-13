@@ -182,6 +182,7 @@ fun NowPlayingScreen(p: PlayerUi, a: OniActions, ui: AppUi = AppUi(), lib: Libra
                     VizStyle.Glow -> "GLOW · " + (liveTag ?: if (mode == SpectrumMode.Frozen) "FROZEN" else "STILL")
                     VizStyle.WaveOutline -> "WAVEFORM · OUTLINE · " + (liveTag ?: if (mode == SpectrumMode.Frozen) "FROZEN" else "STILL")
                     VizStyle.WaveBars -> "WAVEFORM · BARS · " + (liveTag ?: if (mode == SpectrumMode.Frozen) "FROZEN" else "STILL")
+                    VizStyle.HBars -> "HORIZONTAL BARS · " + (liveTag ?: if (mode == SpectrumMode.Frozen) "FROZEN" else "STILL")
                     VizStyle.None -> ""
                     VizStyle.Spectrum -> when (mode) {
                     SpectrumMode.Live -> "SPECTRUM · LIVE"
@@ -215,6 +216,7 @@ fun NowPlayingScreen(p: PlayerUi, a: OniActions, ui: AppUi = AppUi(), lib: Libra
                             VizStyle.WaveOutline, VizStyle.WaveBars -> WaveVisual(
                                 frame, mode, topDp.value, art.value, style == VizStyle.WaveOutline, fanMod,
                             )
+                            VizStyle.HBars -> HorizontalBars(frame, mode, topDp.value, art.value, label, fanMod)
                             VizStyle.None -> Unit
                         }
                         // Tap target over the fan area (right of the art), also when the visualizer is None.

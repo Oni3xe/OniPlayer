@@ -402,3 +402,58 @@ class WaveEcho {
 /** Tallest waveform column as a fraction of the art height. */
 internal const val WAVE_MAX_FRACTION = 0.6f
 
+/** Gap between the thumbnail's frame and the horizontal bars, and between the bars and the window's right frame (dp). */
+internal const val HBARS_GAP_DP = 6f
+
+/** Padding between two horizontal bars (dp). */
+internal const val HBARS_PAD_DP = 3f
+
+/**
+ * Horizontal bars: [HBarsGeometry.BANDS] solid level rectangles in the theme's main colour, one per frequency band
+ * (bass on top), growing left to right beside the thumbnail. They span from the thumbnail's top-right corner to the
+ * right-side clip corner, start a few px off its frame and stop a small buffer short of the window frame. Each sits
+ * on a dim rail that marks its full length, with a thin peak cap; paused dims the lot. Geometry is cached per size;
+ * a frame reads [frame] in the draw phase only.
+ */
+@Composable
+fun HorizontalBars(
+    frame: VizFrame,
+    mode: SpectrumMode,
+    artTop: Float,
+    artSize: Float,
+    description: String,
+    modifier: Modifier = Modifier,
+) {
+    val t = CybrTheme.tokens
+    val dim = mode == SpectrumMode.Frozen
+    Box(
+        modifier
+            .semantics { contentDescription = "Horizontal bars"; stateDescription = description }
+            .drawWithCache {
+                val bars = HBarsGeometry.layout(
+                    artRight = artSize.dp.toPx(), windowWidth = size.width, artTop = artTop.dp.toPx(), artSize = artSize.dp.toPx(),
+                    cut = ART_CUT_DP.dp.toPx(), gapLeft = HBARS_GAP_DP.dp.toPx(), gapRight = HBARS_GAP_DP.dp.toPx(), pad = HBARS_PAD_DP.dp.toPx(),
+                )
+                val rail = t.colors.redDeep.copy(alpha = 0.55f)
+                val fill = if (dim) t.colors.redDim else t.colors.red
+                val capColor = if (dim) t.colors.cyanDim else t.colors.cyanBright
+                val capW = 2.dp.toPx().coerceAtLeast(2f)
+                onDrawBehind {
+                    if (bars.isEmpty()) return@onDrawBehind
+                    val levels = VisualFeed.group(frame.levels(mode), bars.size)
+                    val peaks = frame.peaks(mode)?.let { VisualFeed.group(it, bars.size) }
+                    for (i in bars.indices) {
+                        val b = bars[i]
+                        val h = b.bottom - b.top
+                        drawRect(rail, Offset(b.left, b.top), Size(b.width, h))
+                        val lv = levels[i].coerceIn(0f, 1f)
+                        val x = b.fillRight(lv)
+                        if (x > b.left) drawRect(fill, Offset(b.left, b.top), Size(x - b.left, h))
+                        val pk = (peaks?.getOrNull(i) ?: lv).coerceIn(0f, 1f)
+                        val cx = b.fillRight(pk).coerceAtMost(b.right - capW)
+                        if (pk > lv + 0.02f) drawRect(capColor, Offset(cx, b.top), Size(capW, h))
+                    }
+                }
+            },
+    )
+}

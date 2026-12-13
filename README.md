@@ -10,7 +10,7 @@ OniPlayer is part of the **Oni suite**, a set of Android apps built on [ChromeKi
 
 - **Your own files**: pick a music folder and it's scanned for FLAC, MP3, AAC/M4A, OGG/Opus and WAV. Rescan picks up new, removed and changed files, and a moved or renamed track keeps its playlists, play count and favorite.
 - **Library** by artist, album, song or folder, with search, a queue you can reorder, shuffle and repeat. The queue and position survive restarts.
-- **Now Playing** with album art, a live spectrum and a waveform seek bar. Tap the visualizer to switch between Spectrum, Glow, Waveform outline, Waveform bars or None.
+- **Now Playing** with album art, a live spectrum and a waveform seek bar. Tap the visualizer to switch between Spectrum, Glow, Waveform outline, Waveform bars, Horizontal bars or None.
 - **10-band equalizer** with a draggable curve, built-in presets, and your own saved, renamed or deleted custom curves.
 - **Playlists**: create, pin, reorder, set a cover image, and long-press to edit, rename, delete or add to another list. Smart lists for Most Played and Recently Added. Import M3U/M3U8, export M3U, M3U8 or JSON.
 - **Tag editor** for title, artist, album, track, year, genre and artwork, written to the file. The original tags are backed up first so you can restore them.

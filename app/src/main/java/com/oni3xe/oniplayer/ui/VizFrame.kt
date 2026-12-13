@@ -48,3 +48,39 @@ class VizFrame(private val liveNow: () -> FloatArray?, private val clockNow: () 
     fun smoothed(): FloatArray = waveArr ?: cur
 }
 
+/**
+ * Layout of the horizontal bars: [count] straight, level rectangles stacked beside the Now Playing thumbnail.
+ * They start [gapLeft] right of the thumbnail's frame, stop [gapRight] short of the window's right frame, and run
+ * from the thumbnail's top-right corner down to where its right edge meets the bottom-end chamfer (the right-side
+ * clip corner), so they are shorter than the thumbnail by the chamfer. Everything is snapped to whole pixels so
+ * the rectangles stay crisp.
+ */
+object HBarsGeometry {
+    const val BANDS = 10
+
+    class Bar(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+        val width: Float get() = right - left
+
+        /** The filled end of the bar for a level in 0..1. */
+        fun fillRight(level: Float): Float = left + floor(width * level.coerceIn(0f, 1f))
+    }
+
+    fun layout(
+        artRight: Float, windowWidth: Float, artTop: Float, artSize: Float, cut: Float,
+        gapLeft: Float, gapRight: Float, pad: Float, count: Int = BANDS,
+    ): List<Bar> {
+        val n = count.coerceAtLeast(1)
+        val left = floor(artRight + gapLeft)
+        val right = floor(windowWidth - gapRight)
+        if (right - left < 1f) return emptyList()
+        val span = (artSize - cut).coerceAtLeast(n.toFloat())
+        val gaps = pad.coerceAtLeast(0f) * (n - 1)
+        val h = floor(((span - gaps) / n).coerceAtLeast(1f))
+        val used = h * n + gaps
+        val y0 = floor(artTop + (span - used) / 2f)
+        return List(n) { i ->
+            val top = y0 + i * (h + pad)
+            Bar(left, top, right, top + h)
+        }
+    }
+}

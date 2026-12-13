@@ -40,6 +40,15 @@ class VisualizerModesTest {
         assertTrue(VizStore(p).denied)
     }
 
+    @Test fun horizontalBarsIsAPickableReactiveStyle() {
+        assertTrue(VizStyle.entries.contains(VizStyle.HBars))
+        assertTrue(VizStyle.HBars.reactive)
+        assertEquals(VizStyle.HBars, VizStyle.fromKey("hbars"))
+        // Picker order: the bars sit before None, which stays last.
+        assertEquals(VizStyle.None, VizStyle.entries.last())
+        assertEquals(listOf("SPECTRUM BANDS", "GLOW", "WAVEFORM · OUTLINE", "WAVEFORM · BARS", "HORIZONTAL BARS", "NONE"), VizStyle.entries.map { it.label })
+    }
+
     @Test fun noneIsAStyleAndWaveformsAreNotReactive() {
         assertTrue(VizStyle.entries.contains(VizStyle.None))
         assertFalse(VizStyle.None.reactive)

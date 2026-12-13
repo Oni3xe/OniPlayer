@@ -8,10 +8,11 @@ enum class VizStyle(val key: String, val label: String) {
     Glow("glow", "GLOW"),
     WaveOutline("wave_outline", "WAVEFORM · OUTLINE"),
     WaveBars("wave_bars", "WAVEFORM · BARS"),
+    HBars("hbars", "HORIZONTAL BARS"),
     None("none", "NONE");
 
-    /** Spectrum and Glow follow the sound, so they can use the Visualizer (RECORD_AUDIO). */
-    val reactive: Boolean get() = this == Spectrum || this == Glow
+    /** Spectrum, Glow and the horizontal bars follow the sound, so they can use the Visualizer (RECORD_AUDIO). */
+    val reactive: Boolean get() = this == Spectrum || this == Glow || this == HBars
 
     companion object {
         fun fromKey(key: String?): VizStyle = entries.firstOrNull { it.key == key } ?: Spectrum
