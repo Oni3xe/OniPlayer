@@ -125,7 +125,7 @@ fun PaneHost(
         deckBar = if (player.hasItem) deckBarState(player, ui.playContext, a, position?.let { s -> { s.longValue } }) else null,
         deckHiddenOnPage = Pane.Now.ordinal,
         onDeckOpen = { a.selectPane(Pane.Now) },
-        footer = { NowHint(a) },
+        footer = if (LocalLandscape.current) null else ({ NowHint(a) }),
     ) { page ->
         val p = Pane.entries[page]
         val screen = if (p == pane) ui.screen else Nav.root(p)

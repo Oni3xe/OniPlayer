@@ -213,7 +213,7 @@ fun OniContent(
     CompositionLocalProvider(LocalMiniPlayer provides mini) {
         val overlay = remember { HudOverlayState() }
         CompositionLocalProvider(LocalHudOverlay provides overlay) {
-        Box(Modifier.fillMaxSize()) {
+        ProvideLandscape {
           Box(Modifier.fillMaxSize().hudBackdrop(overlay.open || ui.dialog != null || (ui.export != null && ui.screen is Screen.PlaylistScreen))) {
             val pane = Nav.paneOf(ui.screen)
             if (pane != null) {

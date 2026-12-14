@@ -15,6 +15,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -169,6 +173,19 @@ fun Page(
         }
         return
     }
+    if (LocalLandscape.current) {
+        // Sideways: a thin header, and the mini player and the dock share the bottom row instead of stacking.
+        Column(Modifier.fillMaxSize()) {
+            LandscapeHeader(title, status)
+            tabs?.invoke()
+            Column(Modifier.fillMaxWidth().weight(1f)) { body() }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                Box(Modifier.weight(1f)) { if (mini) LocalMiniPlayer.current() }
+                Box(Modifier.width(Landscape.DockWidth)) { dock() }
+            }
+        }
+        return
+    }
     Column(Modifier.fillMaxSize()) {
         Header(title, status)
         tabs?.invoke()
@@ -176,6 +193,21 @@ fun Page(
         if (mini) LocalMiniPlayer.current()
         dock()
     }
+}
+
+/** The landscape header: one thin row, the title on the left and the status on the right, over a hairline. */
+@Composable
+private fun LandscapeHeader(title: String, status: @Composable RowScope.() -> Unit) {
+    val t = CybrTheme.tokens
+    Row(
+        Modifier.fillMaxWidth().height(30.dp).padding(horizontal = t.spacing.gutter),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(t.spacing.m),
+    ) {
+        Text("// ${title.uppercase()}", style = t.type.header.copy(fontSize = 15.sp), color = t.colors.red, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        status()
+    }
+    Box(Modifier.fillMaxWidth().padding(horizontal = 2.dp).height(1.dp).drawBehind { drawRect(t.colors.redDeep) })
 }
 
 /** Browse tabs ([Tab.entries], short labels) with Settings as the far-right tab (5 tabs: the 3-bar icon). */

@@ -41,7 +41,7 @@ private fun freqLabel(hz: Int) = if (hz >= 1000) (hz / 1000).toString() + "k" el
  * grid and a 0 dB line. Haptic tick when a handle crosses a whole dB. Each band is adjustable through accessibility.
  */
 @Composable
-fun EqCurveGraph(curve: List<Float>, enabled: Boolean, onBand: (Int, Float) -> Unit, modifier: Modifier = Modifier) {
+fun EqCurveGraph(curve: List<Float>, enabled: Boolean, onBand: (Int, Float) -> Unit, modifier: Modifier = Modifier, height: androidx.compose.ui.unit.Dp = 230.dp) {
     val t = CybrTheme.tokens
     val haptic = LocalHapticFeedback.current
     val measurer = rememberTextMeasurer()
@@ -52,7 +52,7 @@ fun EqCurveGraph(curve: List<Float>, enabled: Boolean, onBand: (Int, Float) -> U
     val line = if (enabled) t.colors.cyan else t.colors.disabled
     val handle = if (enabled) accent else t.colors.disabled
     Canvas(
-        modifier.fillMaxWidth().height(230.dp)
+        modifier.fillMaxWidth().height(height)
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
                 detectTapGestures { pos ->

@@ -1,6 +1,7 @@
 package com.oni3xe.oniplayer.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -67,14 +68,20 @@ private fun playableFor(ui: AppUi, lib: Library): List<Track> = when (ui.tab) {
 fun BrowseScreen(ui: AppUi, lib: Library, hasRoot: Boolean, a: OniActions) {
     val t = CybrTheme.tokens
     val playable = remember(ui.tab, ui.folderPath, lib) { playableFor(ui, lib) }
-    Page("Library", tabs = { MainTabs(ui, a) }, mini = true, dock = {}, status = {
+    val land = LocalLandscape.current
+    Page("Library", tabs = if (land) null else ({ MainTabs(ui, a) }), mini = true, dock = {}, status = {
         Text(lib.tracks.size.toString() + " TRK", style = t.type.data.copy(fontSize = 9.5.sp), color = t.colors.cyan, maxLines = 1)
     }) {
         // Play (the list on screen, from the top) and Search: the old main dock's commands, in-window.
-        Row(Modifier.fillMaxWidth().padding(horizontal = t.spacing.gutter, vertical = t.spacing.s), horizontalArrangement = Arrangement.spacedBy(t.spacing.m)) {
-            CutButton("> Play", filled = true, height = 36.dp, minWidth = 96.dp, enabled = playable.isNotEmpty(), contentDescription = "Play") { a.play(playable, 0) }
-            CutButton("Search", height = 36.dp, minWidth = 96.dp) { a.open(Screen.Search) }
+        // Sideways the tabs and the two commands share one row, so the list gets the height.
+        val commands: @Composable () -> Unit = {
+            CutButton("> Play", filled = true, height = 36.dp, minWidth = if (land) 80.dp else 96.dp, enabled = playable.isNotEmpty(), contentDescription = "Play") { a.play(playable, 0) }
+            CutButton("Search", height = 36.dp, minWidth = if (land) 80.dp else 96.dp) { a.open(Screen.Search) }
         }
+        if (land) Row(Modifier.fillMaxWidth().padding(vertical = t.spacing.s), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { MainTabs(ui, a) }
+            Row(Modifier.padding(end = t.spacing.gutter), horizontalArrangement = Arrangement.spacedBy(t.spacing.m)) { commands() }
+        } else Row(Modifier.fillMaxWidth().padding(horizontal = t.spacing.gutter, vertical = t.spacing.s), horizontalArrangement = Arrangement.spacedBy(t.spacing.m)) { commands() }
         if (ui.scanning) Text(ui.scanStatus ?: "SCANNING", style = t.type.data, color = t.colors.cyan, modifier = Modifier.padding(horizontal = t.spacing.gutter))
         when {
             !hasRoot -> FirstRun(a)

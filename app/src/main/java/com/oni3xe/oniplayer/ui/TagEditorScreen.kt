@@ -5,6 +5,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -77,9 +79,9 @@ fun TagEditorScreen(e: EditorUi?, lib: Library, a: OniActions) {
         val changes = e.changes
         val changed = changes.map { it.field }.toSet()
         val bad = e.invalid.toSet()
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = t.spacing.l), verticalArrangement = Arrangement.spacedBy(t.spacing.m)) {
-            Row(Modifier.fillMaxWidth().padding(top = t.spacing.l), horizontalArrangement = Arrangement.spacedBy(t.spacing.xl)) {
-                Box(Modifier.size(176.dp)) {
+        val land = LocalLandscape.current
+        val artImage: @Composable () -> Unit = {
+                Box(Modifier.size(if (land) 128.dp else 176.dp)) {
                     val bytes = e.art.bytes
                     val img = remember(bytes) { bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() } }
                     when {
@@ -89,7 +91,8 @@ fun TagEditorScreen(e: EditorUi?, lib: Library, a: OniActions) {
                     }
                     if (img != null) Text("" + img.width + "×" + img.height + " " + (e.art.mime?.substringAfter('/')?.uppercase() ?: ""), style = t.type.data.copy(fontSize = 8.sp), color = t.colors.cyanDim, modifier = Modifier.align(Alignment.BottomStart).padding(6.dp))
                 }
-                Column(Modifier.weight(1f).padding(end = t.spacing.l), verticalArrangement = Arrangement.spacedBy(t.spacing.s)) {
+        }
+        val artInfo: @Composable ColumnScope.() -> Unit = {
                     Text("ARTWORK", style = t.type.label, color = t.colors.textMuted)
                     val kb = e.art.bytes?.size?.div(1024)
                     val src = when (e.art.change) {
@@ -101,8 +104,8 @@ fun TagEditorScreen(e: EditorUi?, lib: Library, a: OniActions) {
                     CutButton("Replace · file", Modifier.fillMaxWidth(), height = 34.dp, contentDescription = "Replace artwork from a file", onClick = a::replaceArtFromFile)
                     CutButton("Use folder.jpg", Modifier.fillMaxWidth(), height = 34.dp, contentDescription = "Use the folder image", onClick = a::useFolderArt)
                     CutButton("! Remove", Modifier.fillMaxWidth(), height = 34.dp, enabled = e.art.bytes != null || e.art.change != ArtworkChange.Remove, contentDescription = "Remove artwork", onClick = a::removeArt)
-                }
-            }
+        }
+        val fieldsBlock: @Composable ColumnScope.() -> Unit = {
             val path = OniViewModel.pathOf(track)
             Text("FILE › " + path, style = t.type.data.copy(fontSize = 9.5.sp), color = t.colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = t.spacing.l))
             Column(Modifier.padding(horizontal = t.spacing.l), verticalArrangement = Arrangement.spacedBy(t.spacing.m)) {
@@ -144,6 +147,24 @@ fun TagEditorScreen(e: EditorUi?, lib: Library, a: OniActions) {
                     Text(listOf(e.tagKind, e.format).filter { it.isNotEmpty() }.joinToString(" · "), style = t.type.data.copy(fontSize = 9.sp), color = t.colors.disabled)
                 }
                 if (e.hasBackup) Text("ORIGINAL TAGS BACKED UP · REVERT RESTORES THEM", style = t.type.data.copy(fontSize = 9.sp), color = t.colors.cyanDim)
+            }
+        }
+        if (land) {
+            // Sideways: the artwork and its buttons on the left, the fields on the right.
+            Row(Modifier.fillMaxWidth().weight(1f)) {
+                Column(Modifier.weight(0.36f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(horizontal = t.spacing.l, vertical = t.spacing.m), verticalArrangement = Arrangement.spacedBy(t.spacing.s)) {
+                    artImage()
+                    artInfo()
+                }
+                Column(Modifier.weight(0.64f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(top = t.spacing.m, bottom = t.spacing.l), verticalArrangement = Arrangement.spacedBy(t.spacing.m)) { fieldsBlock() }
+            }
+        } else {
+            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = t.spacing.l), verticalArrangement = Arrangement.spacedBy(t.spacing.m)) {
+                Row(Modifier.fillMaxWidth().padding(top = t.spacing.l), horizontalArrangement = Arrangement.spacedBy(t.spacing.xl)) {
+                    artImage()
+                    Column(Modifier.weight(1f).padding(end = t.spacing.l), verticalArrangement = Arrangement.spacedBy(t.spacing.s), content = artInfo)
+                }
+                fieldsBlock()
             }
         }
         ActionBar {

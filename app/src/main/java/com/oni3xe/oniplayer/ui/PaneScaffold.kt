@@ -7,12 +7,15 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Text
@@ -169,6 +172,73 @@ class HudDeckBarState(
     val progressNow: (() -> Float?)? = null,
 )
 
+/** Rail metrics (dp), the landscape twin of [HudStripDefaults]. */
+object HudRailDefaults {
+    val Width = 98.dp
+    val Cut = 7.dp
+}
+
+/**
+ * The strip turned on its side for landscape: one cut-corner segment per item stacked down the left edge, the selected
+ * one cyan with a bar on its inner edge. Tap selects. The labels are the strip's, never truncated.
+ */
+@Composable
+fun HudCommandRail(items: List<HudStripItem>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val t = CybrTheme.tokens
+    Row(modifier.fillMaxHeight()) {
+        Column(
+            Modifier.width(HudRailDefaults.Width).fillMaxHeight().padding(start = 6.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            items.forEachIndexed { i, item ->
+                val on = i == selected
+                val press = rememberHudPress()
+                val look = cutLook(press, enabled = true, selected = on, filled = false)
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .semantics {
+                            contentDescription = item.contentDescription
+                            this.selected = on
+                        }
+                        .hudPress(press, true, Role.Tab) { onSelect(i) },
+                ) {
+                    Box(
+                        Modifier.fillMaxSize().cutFrame(
+                            HudRailDefaults.Cut,
+                            if (on) t.colors.cyan else look.frame.copy(alpha = 0.7f),
+                            if (on) t.colors.cyanDeep else t.colors.scrim.copy(alpha = 0.7f),
+                            if (on) t.colors.cyan.copy(alpha = 0.5f) else look.glow,
+                        ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (item.number != null) Text(item.number, style = t.type.data.copy(fontSize = 8.sp), color = t.colors.disabled, maxLines = 1, softWrap = false)
+                            Text(
+                                item.label.uppercase(),
+                                style = t.type.label.copy(fontSize = 11.sp, letterSpacing = 0.8.sp, fontWeight = FontWeight.SemiBold),
+                                color = if (on) t.colors.cyanBright else look.content,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                    if (on) {
+                        Box(
+                            Modifier.align(Alignment.CenterEnd).fillMaxHeight(0.6f).padding(vertical = 0.dp).width(2.dp).drawBehind {
+                                drawRect(t.colors.cyan.copy(alpha = 0.35f), Offset(-1.dp.toPx(), 0f), Size(size.width + 2.dp.toPx(), size.height))
+                                drawRect(t.colors.cyan)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        Box(Modifier.fillMaxHeight().padding(vertical = 2.dp).width(1.dp).drawBehind { drawRect(t.colors.redDeep) })
+    }
+}
+
 /** Deck bar metrics (dp). The bar is [Height] tall including its 1dp frame and sits [InsetH] / [InsetV] inside the window. */
 object HudDeckDefaults {
     val Height = 76.dp
@@ -180,6 +250,10 @@ object HudDeckDefaults {
 
     /** Full height of the bar in the layout: its own height plus the vertical inset. */
     val Slot = Height + InsetV * 2
+
+    /** Sideways (landscape) the bar is this tall, with [CompactInsetV] above and below. */
+    val CompactHeight = 56.dp
+    val CompactInsetV = 4.dp
 }
 
 /**
@@ -195,12 +269,15 @@ fun HudDeckBar(state: HudDeckBarState, onOpen: () -> Unit, modifier: Modifier = 
     var dragged by remember { mutableFloatStateOf(0f) }
     val swipe = rememberDraggableState { dy -> dragged += dy }
     val up by rememberUpdatedState(onSwipeUp ?: onOpen)
-    val inner = HudDeckDefaults.Height - 2.dp
+    // Sideways the bar is shorter: no eyebrow or hint line, a smaller cover, tighter insets.
+    val compact = LocalLandscape.current
+    val barHeight = if (compact) HudDeckDefaults.CompactHeight else HudDeckDefaults.Height
+    val inner = barHeight - 2.dp
     Box(
         modifier
             .fillMaxWidth()
-            .padding(horizontal = HudDeckDefaults.InsetH, vertical = HudDeckDefaults.InsetV)
-            .height(HudDeckDefaults.Height)
+            .padding(horizontal = HudDeckDefaults.InsetH, vertical = if (compact) HudDeckDefaults.CompactInsetV else HudDeckDefaults.InsetV)
+            .height(barHeight)
             .cutFrame(HudDeckDefaults.Cut, t.colors.redDim, t.colors.scrim.copy(alpha = 0.85f))
             .padding(1.dp)
             .clip(CutShape(HudDeckDefaults.Cut - 1.dp))
@@ -216,21 +293,21 @@ fun HudDeckBar(state: HudDeckBarState, onOpen: () -> Unit, modifier: Modifier = 
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(inner)) { state.leading?.invoke() }
             Column(
-                Modifier.weight(1f).padding(start = t.spacing.l, end = t.spacing.s, top = 8.dp, bottom = 14.dp),
+                Modifier.weight(1f).padding(start = t.spacing.l, end = t.spacing.s, top = if (compact) 3.dp else 8.dp, bottom = if (compact) 9.dp else 14.dp),
                 verticalArrangement = Arrangement.Center,
             ) {
-                DeckEyebrow(state)
+                if (!compact) DeckEyebrow(state)
                 Text(state.title, style = t.type.title.copy(fontSize = 16.sp), color = t.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (state.subtitle != null) Text(state.subtitle.uppercase(), style = t.type.caption.copy(fontSize = 11.sp, letterSpacing = 1.2.sp), color = t.colors.cyan, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Row(Modifier.padding(end = t.spacing.m), horizontalArrangement = Arrangement.spacedBy(t.spacing.s), verticalAlignment = Alignment.CenterVertically) {
                 state.actions.forEach { act ->
-                    CutIconButton(act.contentDescription, DpSize(act.width, 40.dp), 7.dp, Modifier.padding(top = 8.dp), filled = act.filled, onClick = act.onClick, glyph = act.glyph)
+                    CutIconButton(act.contentDescription, DpSize(act.width, if (compact) 36.dp else 40.dp), 7.dp, Modifier.padding(top = if (compact) 3.dp else 8.dp), filled = act.filled, onClick = act.onClick, glyph = act.glyph)
                 }
             }
         }
         // The hint sits over the actions' column, above the buttons, so it never shares a line with the text.
-        if (state.hint != null) Text(state.hint, style = t.type.data.copy(fontSize = 8.sp), color = t.colors.cyanDim, maxLines = 1, softWrap = false, modifier = Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = t.spacing.m))
+        if (state.hint != null && !compact) Text(state.hint, style = t.type.data.copy(fontSize = 8.sp), color = t.colors.cyanDim, maxLines = 1, softWrap = false, modifier = Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = t.spacing.m))
         if (state.progress != null || state.progressNow != null) {
             Box(
                 Modifier
@@ -341,8 +418,7 @@ fun HudPaneScaffold(
     }
     val hidden by rememberUpdatedState(deckHiddenOnPage)
     val visible: () -> Float = { HudDeckTransition.visible(pager.currentPage + pager.currentPageOffsetFraction, hidden) }
-    Column(modifier.fillMaxSize()) {
-        HudCommandStrip(items, selected, onSelect)
+    val pages: @Composable ColumnScope.() -> Unit = {
         HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth().weight(1f), userScrollEnabled = swipeEnabled, key = { it }) { page ->
             CompositionLocalProvider(LocalPane provides true) { content(page) }
         }
@@ -351,5 +427,17 @@ fun HudPaneScaffold(
             deck = deckBar?.let { s -> { HudDeckBar(s, onDeckOpen) } },
             footer = footer,
         )
+    }
+    if (LocalLandscape.current) {
+        // Sideways: the strip becomes a rail on the left, so the pages and the deck bar get the full height.
+        Row(modifier.fillMaxSize()) {
+            HudCommandRail(items, selected, onSelect)
+            Column(Modifier.weight(1f).fillMaxHeight()) { pages() }
+        }
+    } else {
+        Column(modifier.fillMaxSize()) {
+            HudCommandStrip(items, selected, onSelect)
+            pages()
+        }
     }
 }
