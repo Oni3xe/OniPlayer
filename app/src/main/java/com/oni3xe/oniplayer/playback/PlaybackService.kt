@@ -55,6 +55,7 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
+        if (com.oni3xe.oniplayer.BuildConfig.FRAME_LOG) PlaybackDiag.attach(player)
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -85,6 +86,7 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onEvents(player: Player, events: Player.Events) {
+                if (events.contains(Player.EVENT_TIMELINE_CHANGED)) queueUris = null
                 if (events.containsAny(
                         Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
                         Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_POSITION_DISCONTINUITY,
@@ -141,9 +143,12 @@ class PlaybackService : MediaSessionService() {
         restored = true
     }
 
+    /** The queue's URIs, rebuilt only when the timeline changes: the 3 s save tick must not walk a long queue on the main thread. */
+    private var queueUris: List<String>? = null
+
     private fun snapshot(): QueueState? {
         val p = session?.player ?: return null
-        val uris = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }
+        val uris = queueUris ?: (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }.also { queueUris = it }
         return QueueState(uris, p.currentMediaItemIndex.coerceAtLeast(0), p.currentPosition.coerceAtLeast(0), p.shuffleModeEnabled, p.repeatMode)
     }
 

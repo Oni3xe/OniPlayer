@@ -42,6 +42,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -101,23 +105,31 @@ fun averageKbps(sizeBytes: Long, durationMs: Long): Int = if (sizeBytes <= 1 || 
  * What the deck bar shows for the player: cover, state + elapsed + list context, title, artist, a
  * play/pause and a next button, the dashed progress. The bar itself is the generic [HudDeckBar].
  */
-fun deckBarState(p: PlayerUi, context: PlayContext?, a: OniActions): HudDeckBarState = HudDeckBarState(
+fun deckBarState(p: PlayerUi, context: PlayContext?, a: OniActions, position: (() -> Long)? = null): HudDeckBarState {
+    // The tick is read lazily (by the bar's own eyebrow text and its draw lambda), never while building the state.
+    val now = position ?: { p.positionMs }
+    val tail = context?.let { " · " + it.label.uppercase() } ?: ""
+    return HudDeckBarState(
     title = p.title,
     subtitle = p.artist,
-    eyebrow = (if (p.isPlaying) "> PLAYING" else "|| PAUSED") + " · " + formatClock(p.positionMs) + (context?.let { " · " + it.label.uppercase() } ?: ""),
+    eyebrow = (if (p.isPlaying) "> PLAYING" else "|| PAUSED") + " · " + formatClock(p.positionMs) + tail,
     progress = SeekMath.fractionOf(p.positionMs, p.durationMs),
+    eyebrowNow = { (if (p.isPlaying) "> PLAYING" else "|| PAUSED") + " · " + formatClock(now()) + tail },
+    progressNow = { SeekMath.fractionOf(now(), p.durationMs) },
     hint = "^ EXPAND",
     leading = { AlbumArt(p.uri, Modifier.fillMaxSize(), maxPx = 192) },
     actions = listOf(
         HudDeckAction(if (p.isPlaying) "Pause" else "Play", a::togglePlay, filled = true, width = 48.dp) { c -> if (p.isPlaying) glyphPause(c) else glyphPlay(c) },
         HudDeckAction("Next track", a::next, width = 40.dp) { c -> glyphNext(c) },
     ),
-)
+    )
+}
 
 /** The deck bar under browse-type detail pages (the panes share one bar, see [PaneHost]); tap or swipe up opens NOW. */
 @Composable
 fun MiniPlayer(p: PlayerUi, a: OniActions, context: PlayContext? = null) {
-    HudDeckBar(deckBarState(p, context, a), onOpen = { a.selectPane(Pane.Now) })
+    val position = LocalPlaybackPosition.current
+    HudDeckBar(deckBarState(p, context, a, position?.let { s -> { s.longValue } }), onOpen = { a.selectPane(Pane.Now) })
 }
 
 /**
@@ -148,52 +160,35 @@ fun NowPlayingScreen(p: PlayerUi, a: OniActions, ui: AppUi = AppUi(), lib: Libra
         val reduce = LocalReduceMotion.current || systemReduceMotion()
         val track = p.current
         val fav = p.uri?.let { extras.stats[it]?.favourite } == true
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+        val landscape = LocalLandscape.current
+        val band: @Composable () -> Unit = {
             // Art + spectrum band. The page starts right under the tab strip, so the band area's top-right corner is
             // where the tab bar's bottom meets the right frame edge: the top band ends there. The status line sits on
             // the art's top-left corner; the fan starts under the art, which is drawn on top of it.
             var pickerOpen by remember { mutableStateOf(false) }
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val art = (maxWidth * 0.60f).coerceAtMost(400.dp)
+                // Sideways the band has a fixed height: the art (and its caption) must fit in it.
+                val art = minOf(maxWidth * (if (landscape) 0.62f else 0.60f), 400.dp, if (maxHeight < Dp.Infinity) (maxHeight - 56.dp).coerceAtLeast(96.dp) else 400.dp)
                 val fanW = maxWidth - art
-                val live = extras.visual.live && extras.visual.levels != null && !paused && !reduce
+                val live = extras.visual.live && !paused && !reduce
                 val mode = when {
                     paused -> SpectrumMode.Frozen
                     live -> SpectrumMode.Live
                     reduce -> SpectrumMode.Still
                     else -> SpectrumMode.Simulated
                 }
-                val clock = rememberSpectrumClock(running = mode == SpectrumMode.Simulated, pinnedMs = extras.frameMs)
-                var lastLevels by remember { mutableStateOf<FloatArray?>(null) }
-                var peaks by remember { mutableStateOf<FloatArray?>(null) }
-                // Remembered per frame: a fresh array every recomposition would restart the peak effect forever.
-                val liveLevels = extras.visual.levels
-                val levels = remember(mode, clock, liveLevels) {
-                    when (mode) {
-                        SpectrumMode.Live -> liveLevels!!
-                        SpectrumMode.Simulated -> Spectrum.simulated(clock)
-                        SpectrumMode.Still -> Spectrum.simulated(0)
-                        SpectrumMode.Frozen -> Spectrum.frozen(lastLevels)
-                    }
-                }
-                LaunchedEffect(levels, mode) {
-                    if (mode != SpectrumMode.Frozen) {
-                        lastLevels = levels
-                        peaks = Spectrum.peaks(peaks, levels)
-                    }
-                }
-                // Shared feed smoothing for the waveform modes (attack fast, decay slow).
-                var waveSmooth by remember { mutableStateOf<FloatArray?>(null) }
-                val waveLevels = remember(levels) { VisualFeed.smooth(waveSmooth, levels).also { waveSmooth = it } }
-                val style = extras.visual.style
-                val waveCols = remember(waveLevels, style) {
-                    if (style == VizStyle.WaveOutline) VisualFeed.outline(levels) else VisualFeed.bars(waveLevels, 20)
-                }
+                // Nothing below reads the feed or the clock while composing: the visualizers read them in their draw
+                // lambdas ([VizFrame]), so a feed frame or clock tick redraws the visualizer and recomposes nothing.
+                val clock = rememberSpectrumClock(running = mode == SpectrumMode.Simulated, pinnedMs = extras.frameMs, paneActive = LocalPaneActive.current)
+                val vis = extras.visual
+                val frame = remember(vis.levelsNow, vis.levels, clock) { VizFrame(liveNow = { vis.latest() }, clockNow = { clock.longValue }) }
+                val style = vis.style
                 val liveTag = if (mode == SpectrumMode.Live) "LIVE" else if (mode == SpectrumMode.Simulated) "SIM" else null
                 val label = when (style) {
                     VizStyle.Glow -> "GLOW · " + (liveTag ?: if (mode == SpectrumMode.Frozen) "FROZEN" else "STILL")
                     VizStyle.WaveOutline -> "WAVEFORM · OUTLINE · " + (liveTag ?: if (mode == SpectrumMode.Frozen) "FROZEN" else "STILL")
                     VizStyle.WaveBars -> "WAVEFORM · BARS · " + (liveTag ?: if (mode == SpectrumMode.Frozen) "FROZEN" else "STILL")
+                    VizStyle.HBars -> "HORIZONTAL BARS · " + (liveTag ?: if (mode == SpectrumMode.Frozen) "FROZEN" else "STILL")
                     VizStyle.None -> ""
                     VizStyle.Spectrum -> when (mode) {
                     SpectrumMode.Live -> "SPECTRUM · LIVE"
@@ -216,19 +211,18 @@ fun NowPlayingScreen(p: PlayerUi, a: OniActions, ui: AppUi = AppUi(), lib: Libra
                         val fanMod = Modifier.fillMaxWidth().height(topDp + art)
                         when (style) {
                             VizStyle.Spectrum -> SpectrumFan(
-                                levels, if (mode == SpectrumMode.Frozen) Spectrum.frozen(peaks) else peaks, mode,
-                                0f, topDp.value, art.value, cornerDp, label, glow = mode != SpectrumMode.Frozen && mode != SpectrumMode.Still,
-                                fanMod,
+                                frame, mode, 0f, topDp.value, art.value, cornerDp, label,
+                                glow = mode != SpectrumMode.Frozen && mode != SpectrumMode.Still, modifier = fanMod,
                             )
                             VizStyle.Glow -> EdgeGlow(
-                                { levels }, topDp.value, art.value,
-                                running = !paused && !reduce && extras.frameMs == null, pinnedMs = extras.frameMs,
-                                description = label, modifier = fanMod,
+                                frame, mode, topDp.value, art.value,
+                                running = mode == SpectrumMode.Live, pinnedMs = extras.frameMs,
+                                description = label, modifier = fanMod, paneActive = LocalPaneActive.current,
                             )
                             VizStyle.WaveOutline, VizStyle.WaveBars -> WaveVisual(
-                                waveCols,
-                                topDp.value, art.value, style == VizStyle.WaveOutline, fanMod,
+                                frame, mode, topDp.value, art.value, style == VizStyle.WaveOutline, fanMod,
                             )
+                            VizStyle.HBars -> HorizontalBars(frame, mode, topDp.value, art.value, label, fanMod)
                             VizStyle.None -> Unit
                         }
                         // Tap target over the fan area (right of the art), also when the visualizer is None.
@@ -259,22 +253,50 @@ fun NowPlayingScreen(p: PlayerUi, a: OniActions, ui: AppUi = AppUi(), lib: Libra
             }
             if (pickerOpen) VizPicker(extras.visual.style, extras.visual, onPick = { a.setVizStyle(it); pickerOpen = false }, onRetry = a::vizRetryPermission, onClose = { pickerOpen = false })
             if (extras.visual.explain) MicExplain(a)
+        }
+        val quickBlock: @Composable () -> Unit = {
+        // +LIST / QUEUE / EQ / TAGS (two rows of two when the right-hand pane is narrow)
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = if (landscape) 12.dp else 20.dp).padding(top = if (landscape) t.spacing.s else t.spacing.l)) {
+            val small = t.type.label.copy(fontSize = if (landscape) 11.sp else 12.5.sp)
+            val h = if (landscape) 30.dp else 34.dp
+            val gap = if (landscape) 5.dp else 7.dp
+            val quick: @Composable RowScope.(List<Int>) -> Unit = { ids ->
+                ids.forEach { id ->
+                    when (id) {
+                        0 -> CutButton("+List", Modifier.weight(1f), height = h, style = small, contentDescription = "Add to playlist") { p.uri?.let { a.showDialog(Dialog.AddTo(listOf(it))) } }
+                        1 -> CutButton("Queue", Modifier.weight(1f), height = h, style = small) { a.open(Screen.Queue) }
+                        2 -> CutButton("EQ", Modifier.weight(1f), height = h, style = small, contentDescription = "Equalizer") { a.open(Screen.Eq) }
+                        else -> CutButton("Tags", Modifier.weight(1f), height = h, style = small, contentDescription = "Edit tags", enabled = track != null) { p.uri?.let(a::openTags) }
+                    }
+                }
+            }
+            if (landscape && maxWidth < 300.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) { quick(listOf(0, 1)) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) { quick(listOf(2, 3)) }
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) { quick(listOf(0, 1, 2, 3)) }
+            }
+        }
+        }
+        val details: @Composable ColumnScope.() -> Unit = {
             // Title block
-            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = t.spacing.xl)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = if (landscape) 12.dp else 20.dp).padding(top = if (landscape) t.spacing.s else t.spacing.xl)) {
                 Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(t.spacing.l)) {
                     Text(
-                        p.title.uppercase(), style = t.type.display.copy(fontSize = 32.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp),
+                        p.title.uppercase(), style = t.type.display.copy(fontSize = if (landscape) 22.sp else 32.sp, lineHeight = if (landscape) 24.sp else 34.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp),
                         // Favourite titles: the kit gold token on Now Playing (lists keep the accent).
                         color = if (fav) t.colors.gold else t.colors.text, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                     )
                     p.uri?.let { uri ->
                         CutIconButton(
-                            if (fav) "Remove from favourites" else "Add to favourites", DpSize(44.dp, 44.dp), 7.dp,
+                            if (fav) "Remove from favourites" else "Add to favourites", if (landscape) DpSize(36.dp, 36.dp) else DpSize(44.dp, 44.dp), 7.dp,
                             selected = fav, state = if (fav) "Favourite" else "Not favourite", onClick = { a.toggleFavourite(uri) },
                         ) { c -> glyphDiamond(if (fav) t.colors.cyan else c, fav, t.colors.bg) }
                     }
                 }
-                Text(p.artist.uppercase(), style = t.type.title.copy(fontSize = 17.sp, letterSpacing = 2.4.sp, fontWeight = FontWeight.SemiBold), color = t.colors.cyan, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+                Text(p.artist.uppercase(), style = t.type.title.copy(fontSize = if (landscape) 14.sp else 17.sp, letterSpacing = if (landscape) 1.6.sp else 2.4.sp, fontWeight = FontWeight.SemiBold), color = t.colors.cyan, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = if (landscape) 2.dp else 6.dp))
                 Text(p.album, style = t.type.body, color = t.colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val album = track?.let { lib.album(Library.albumKey(it)) }
                 val bits = buildList {
@@ -282,27 +304,12 @@ fun NowPlayingScreen(p: PlayerUi, a: OniActions, ui: AppUi = AppUi(), lib: Libra
                     track?.let { averageKbps(it.size, it.durationMs) }?.takeIf { it > 0 }?.let { add("$it KBPS") }
                     if (track != null && track.trackNo > 0) add("TRK " + "%02d".format(track.trackNo) + (album?.let { "/" + "%02d".format(it.tracks.size) } ?: ""))
                 }
-                if (bits.isNotEmpty()) Text(bits.joinToString("  ·  "), style = t.type.data.copy(fontSize = 10.sp), color = t.colors.cyanDim, modifier = Modifier.padding(top = t.spacing.m))
+                if (bits.isNotEmpty()) Text(bits.joinToString("  ·  "), style = t.type.data.copy(fontSize = 10.sp), color = t.colors.cyanDim, modifier = Modifier.padding(top = if (landscape) 2.dp else t.spacing.m))
             }
-            // Seek
-            var preview by remember { mutableStateOf<Float?>(null) }
-            val dur = p.durationMs.coerceAtLeast(0)
-            val frac = SeekMath.fractionOf(p.positionMs, dur)
-            WaveSeekBar(
-                frac, seed = p.uri ?: "", paused = paused,
-                onCommit = { f -> preview = null; if (dur > 0) a.seekTo(SeekMath.positionMs(f, dur)) },
-                onDrag = { preview = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = t.spacing.s),
-            )
-            val shown = preview?.let { SeekMath.positionMs(it, dur) } ?: p.positionMs
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(formatClock(shown), style = t.type.data, color = if (paused) t.colors.cyanDim else t.colors.cyan)
-                Text((if (paused) "HOLD" else "" + SeekMath.percent(shown, dur) + "%") + " · " + (if (dur > 0) formatClock(dur) else "--:--"), style = t.type.data.copy(fontSize = 10.5.sp), color = t.colors.disabled)
-                Text(if (dur > 0) "-" + formatClock(SeekMath.remainingMs(shown, dur)) else "--:--", style = t.type.data, color = t.colors.textMuted)
-            }
+            NowSeek(p, a, paused)
             // Transport (352dp at full size; scaled down to fit narrow windows)
-            BoxWithConstraints(Modifier.fillMaxWidth().padding(top = t.spacing.xl)) {
-            val k = ((maxWidth - 16.dp) / 352.dp).coerceIn(0.6f, 1f)
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(top = if (landscape) t.spacing.s else t.spacing.xl)) {
+            val k = ((maxWidth - 16.dp) / 352.dp).coerceIn(if (landscape) 0.5f else 0.6f, 1f)
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(9.dp * k, Alignment.CenterHorizontally),
@@ -326,16 +333,50 @@ fun NowPlayingScreen(p: PlayerUi, a: OniActions, ui: AppUi = AppUi(), lib: Libra
                 ) { c -> glyphRepeat(c, one = p.repeat == 1) }
             }
             }
-            // +LIST / QUEUE / EQ / TAGS
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = t.spacing.l), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                val small = t.type.label.copy(fontSize = 12.5.sp)
-                CutButton("+List", Modifier.weight(1f), height = 34.dp, style = small, contentDescription = "Add to playlist") { p.uri?.let { a.showDialog(Dialog.AddTo(listOf(it))) } }
-                CutButton("Queue", Modifier.weight(1f), height = 34.dp, style = small) { a.open(Screen.Queue) }
-                CutButton("EQ", Modifier.weight(1f), height = 34.dp, style = small, contentDescription = "Equalizer") { a.open(Screen.Eq) }
-                CutButton("Tags", Modifier.weight(1f), height = 34.dp, style = small, contentDescription = "Edit tags", enabled = track != null) { p.uri?.let(a::openTags) }
-            }
+            if (!landscape) quickBlock()
             UpNext(p, a, Modifier.padding(horizontal = 12.dp, vertical = t.spacing.l))
         }
+        if (landscape) {
+            // Sideways: art and visualizer on the left, the title, transport and queue access on the right.
+            Row(Modifier.fillMaxWidth().weight(1f)) {
+                Column(Modifier.weight(0.58f).fillMaxHeight()) {
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.CenterStart) { band() }
+                    quickBlock()
+                    Spacer(Modifier.height(t.spacing.s))
+                }
+                Column(Modifier.weight(0.42f).fillMaxHeight().verticalScroll(rememberScrollState())) { details() }
+            }
+        } else {
+            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+                band()
+                details()
+            }
+        }
+    }
+}
+
+/**
+ * The seek bar and the clock row. The position ticks twice a second, so it is read here (and only here), which keeps
+ * the tick inside this small scope instead of recomposing the whole screen.
+ */
+@Composable
+private fun NowSeek(p: PlayerUi, a: OniActions, paused: Boolean) {
+    val t = CybrTheme.tokens
+    var preview by remember { mutableStateOf<Float?>(null) }
+    val dur = p.durationMs.coerceAtLeast(0)
+    val position = LocalPlaybackPosition.current?.longValue ?: p.positionMs
+    val frac = SeekMath.fractionOf(position, dur)
+    WaveSeekBar(
+        frac, seed = p.uri ?: "", paused = paused,
+        onCommit = { f -> preview = null; if (dur > 0) a.seekTo(SeekMath.positionMs(f, dur)) },
+        onDrag = { preview = it },
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = t.spacing.s),
+    )
+    val shown = preview?.let { SeekMath.positionMs(it, dur) } ?: position
+    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text(formatClock(shown), style = t.type.data, color = if (paused) t.colors.cyanDim else t.colors.cyan)
+        Text((if (paused) "HOLD" else "" + SeekMath.percent(shown, dur) + "%") + " · " + (if (dur > 0) formatClock(dur) else "--:--"), style = t.type.data.copy(fontSize = 10.5.sp), color = t.colors.disabled)
+        Text(if (dur > 0) "-" + formatClock(SeekMath.remainingMs(shown, dur)) else "--:--", style = t.type.data, color = t.colors.textMuted)
     }
 }
 
@@ -432,7 +473,7 @@ fun QueueScreen(p: PlayerUi, a: OniActions) {
             val seen = HashMap<String, Int>()
             p.queue.map { e -> val n = seen.merge(e.uri, 1, Int::plus) ?: 1; "${e.uri}#$n" }
         }
-        HudList(p.queue.indices.toList(), Modifier.fillMaxSize(), key = { keys[it] }, scrollbar = true) { i ->
+        HudList(p.queue.indices.toList(), Modifier.fillMaxSize(), key = { keys[it] }, state = keptListState("queue"), scrollbar = true) { i ->
             val e = p.queue[i]
             val drag = remember { DragState() }
             OniRow(
@@ -467,10 +508,9 @@ fun EqScreen(eq: EqUi?, a: OniActions) {
             HudEmptyState("EQ UNAVAILABLE  //  START PLAYBACK", Modifier.fillMaxSize()); return@Page
         }
         val usable = eq.backend != EqBackend.Unavailable
-        Column(
-            Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = t.spacing.gutter, vertical = t.spacing.s),
-            verticalArrangement = Arrangement.spacedBy(t.spacing.m),
-        ) {
+        val land = LocalLandscape.current
+        val graphOn = usable && eq.enabled
+        val left: @Composable ColumnScope.(Dp) -> Unit = { graphH ->
             ChromekitToggleRow("Equalizer on (off = bypass)", eq.enabled) { a.eqEnabled(it) }
             val engine = when (eq.backend) {
                 EqBackend.Dynamics -> "ENGINE · 10-BAND CURVE"
@@ -481,33 +521,47 @@ fun EqScreen(eq: EqUi?, a: OniActions) {
             if (!usable) {
                 Text("!! EQ NOT AVAILABLE ON THIS DEVICE  //  NEITHER THE 10-BAND ENGINE NOR THE DEVICE EQUALIZER COULD BE OPENED", style = t.type.data, color = t.colors.error)
             }
-            val graphOn = usable && eq.enabled
             val selected = eq.customName ?: eq.curvePreset ?: "CUSTOM CURVE"
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("CURVE · " + selected.uppercase() + if (eq.customName != null) " (CUSTOM)" else "", style = t.type.label, color = t.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 if (eq.modified) Text("* MODIFIED", style = t.type.data, color = t.colors.cyan)
             }
             Box(Modifier.fillMaxWidth()) {
-                EqCurveGraph(eq.curve, graphOn, a::eqCurveBand)
+                EqCurveGraph(eq.curve, graphOn, a::eqCurveBand, height = graphH)
                 Row(Modifier.matchParentSize()) {
                     eq.curve.forEachIndexed { i, g -> EqBandSemantics(i, g, graphOn, a::eqCurveBand, Modifier.weight(1f).fillMaxSize()) }
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(t.spacing.s)) {
+        }
+        val right: @Composable ColumnScope.() -> Unit = {
+            val presetsDd: @Composable (Modifier) -> Unit = { m ->
                 EqDropdown(
-                    "PRESETS", eq.curvePreset ?: "PRESETS", EqCurve.PRESETS.map { it.first }, eq.curvePreset, graphOn, Modifier.weight(1f),
+                    "PRESETS", eq.curvePreset ?: "PRESETS", EqCurve.PRESETS.map { it.first }, eq.curvePreset, graphOn, m,
                 ) { a.eqSelectPreset(it) }
+            }
+            val customDd: @Composable (Modifier) -> Unit = { m ->
                 EqDropdown(
-                    "CUSTOM", eq.customName ?: "CUSTOM", eq.customs.map { it.name }, eq.customName, graphOn, Modifier.weight(1f),
+                    "CUSTOM", eq.customName ?: "CUSTOM", eq.customs.map { it.name }, eq.customName, graphOn, m,
                     emptyText = "NO SAVED EQS YET",
                 ) { a.eqSelectCustom(it) }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(t.spacing.s)) {
-                CutButton("Save as", Modifier.weight(1f), fillCell = true, enabled = usable, contentDescription = "Save curve as a new custom EQ") { dialog = EqDialog.Save }
-                CutButton("Update", Modifier.weight(1f), fillCell = true, enabled = usable && eq.customName != null && eq.modified, contentDescription = "Overwrite the selected custom EQ") { a.eqUpdateCustom() }
-                CutButton("Rename", Modifier.weight(1f), fillCell = true, enabled = usable && eq.customName != null, contentDescription = "Rename the selected custom EQ") { eq.customName?.let { dialog = EqDialog.Rename(it) } }
-                CutButton("Delete", Modifier.weight(1f), fillCell = true, enabled = usable && eq.customName != null, accent = t.colors.error, contentDescription = "Delete the selected custom EQ") { eq.customName?.let { dialog = EqDialog.Delete(it) } }
+            if (land) {
+                presetsDd(Modifier.fillMaxWidth())
+                customDd(Modifier.fillMaxWidth())
+            } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(t.spacing.s)) {
+                presetsDd(Modifier.weight(1f))
+                customDd(Modifier.weight(1f))
             }
+            val editBtns = listOf<@Composable (Modifier) -> Unit>(
+                { m -> CutButton("Save as", m, fillCell = true, enabled = usable, contentDescription = "Save curve as a new custom EQ") { dialog = EqDialog.Save } },
+                { m -> CutButton("Update", m, fillCell = true, enabled = usable && eq.customName != null && eq.modified, contentDescription = "Overwrite the selected custom EQ") { a.eqUpdateCustom() } },
+                { m -> CutButton("Rename", m, fillCell = true, enabled = usable && eq.customName != null, contentDescription = "Rename the selected custom EQ") { eq.customName?.let { dialog = EqDialog.Rename(it) } } },
+                { m -> CutButton("Delete", m, fillCell = true, enabled = usable && eq.customName != null, accent = t.colors.error, contentDescription = "Delete the selected custom EQ") { eq.customName?.let { dialog = EqDialog.Delete(it) } } },
+            )
+            if (land) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(t.spacing.s)) { editBtns.take(2).forEach { it(Modifier.weight(1f)) } }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(t.spacing.s)) { editBtns.drop(2).forEach { it(Modifier.weight(1f)) } }
+            } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(t.spacing.s)) { editBtns.forEach { it(Modifier.weight(1f)) } }
             if (!eq.enabled && usable) Text("EQ IS OFF  //  TURN IT ON TO EDIT THE CURVE", style = t.type.data.copy(fontSize = 9.5.sp), color = t.colors.textMuted)
             if (eq.presets.isNotEmpty()) {
                 SectionLabel("Device presets")
@@ -540,6 +594,24 @@ fun EqScreen(eq: EqUi?, a: OniActions) {
                         }
                     }
                 }
+            }
+        }
+        if (land) {
+            // Sideways: the toggle and the curve on the left, the presets, the saved EQs and the rest on the right.
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                val graphH = (maxHeight - 112.dp).coerceIn(110.dp, 230.dp)
+                Row(Modifier.fillMaxSize().padding(horizontal = t.spacing.gutter, vertical = t.spacing.s), horizontalArrangement = Arrangement.spacedBy(t.spacing.l)) {
+                    Column(Modifier.weight(1.15f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(t.spacing.m)) { left(graphH) }
+                    Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(t.spacing.m)) { right() }
+                }
+            }
+        } else {
+            Column(
+                Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = t.spacing.gutter, vertical = t.spacing.s),
+                verticalArrangement = Arrangement.spacedBy(t.spacing.m),
+            ) {
+                left(230.dp)
+                right()
             }
         }
     }
@@ -628,20 +700,27 @@ private fun VizPicker(style: VizStyle, visual: VisualUi, onPick: (VizStyle) -> U
     ComposeDialog(onDismissRequest = onClose) {
         val t = CybrTheme.tokens
         Column(
-            Modifier.fillMaxWidth().hudPanel().hudSolidPanel().padding(t.spacing.l).semantics { contentDescription = "Visualizer modes" },
+            Modifier.fillMaxWidth().hudPanel().hudSolidPanel().verticalScroll(rememberScrollState()).padding(t.spacing.l).semantics { contentDescription = "Visualizer modes" },
             verticalArrangement = Arrangement.spacedBy(t.spacing.s),
         ) {
             Text("// VISUALIZER", style = t.type.header, color = t.colors.red)
-            VizStyle.entries.forEach { s ->
-                val on = s == style
-                val tag = if (s != VizStyle.None) (if (visual.live) "  · LIVE" else "  · SIM") else ""
-                Text(
-                    (if (on) "> " else "  ") + s.label + tag,
-                    style = t.type.label,
-                    color = if (on) t.colors.cyan else t.colors.text,
-                    modifier = Modifier.fillMaxWidth().clickable { onPick(s) }.padding(vertical = 9.dp)
-                        .semantics { contentDescription = s.label; selected = on },
-                )
+            // Sideways the modes sit in two columns, so the list and the Back button fit the short window.
+            val columns = if (LocalLandscape.current) 2 else 1
+            VizStyle.entries.chunked(columns).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(t.spacing.l)) {
+                    row.forEach { s ->
+                        val on = s == style
+                        val tag = if (s != VizStyle.None) (if (visual.live) "  · LIVE" else "  · SIM") else ""
+                        Text(
+                            (if (on) "> " else "  ") + s.label + tag,
+                            style = t.type.label,
+                            color = if (on) t.colors.cyan else t.colors.text,
+                            modifier = Modifier.weight(1f).clickable { onPick(s) }.padding(vertical = 9.dp)
+                                .semantics { contentDescription = s.label; selected = on },
+                        )
+                    }
+                    if (row.size < columns) Spacer(Modifier.weight((columns - row.size).toFloat()))
+                }
             }
             if (visual.denied && !visual.granted) {
                 Text(

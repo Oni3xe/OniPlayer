@@ -8,10 +8,11 @@ enum class VizStyle(val key: String, val label: String) {
     Glow("glow", "GLOW"),
     WaveOutline("wave_outline", "WAVEFORM · OUTLINE"),
     WaveBars("wave_bars", "WAVEFORM · BARS"),
+    HBars("hbars", "HORIZONTAL BARS"),
     None("none", "NONE");
 
-    /** Spectrum and Glow follow the sound, so they can use the Visualizer (RECORD_AUDIO). */
-    val reactive: Boolean get() = this == Spectrum || this == Glow
+    /** Spectrum, Glow and the horizontal bars follow the sound, so they can use the Visualizer (RECORD_AUDIO). */
+    val reactive: Boolean get() = this == Spectrum || this == Glow || this == HBars
 
     companion object {
         fun fromKey(key: String?): VizStyle = entries.firstOrNull { it.key == key } ?: Spectrum
@@ -88,6 +89,9 @@ object ArtFx {
 
     /** Length of glitch [i], 60..120 ms. */
     fun durationMs(i: Int, seed: Int = 7): Long = 60L + (unit(i * 2L + 1 + seed) * 60.0).toLong()
+
+    /** Glitch number [i], starting at [startMs] on the schedule (the same one [glitchAt] walks). */
+    fun glitch(i: Int, startMs: Long, seed: Int = 7): Glitch = Glitch(startMs, durationMs(i, seed), mix(i.toLong() + seed).toInt())
 
     /** The glitch active at [timeMs], or null between glitches. */
     fun glitchAt(timeMs: Long, seed: Int = 7): Glitch? {

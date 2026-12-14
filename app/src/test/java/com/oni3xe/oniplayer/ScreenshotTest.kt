@@ -193,6 +193,14 @@ class ScreenshotTest {
         "now-playing-live.png", AppUi(stack = listOf(Screen.Browse, Screen.NowPlaying), playContext = PlayContext("Night drive", 1)), "Chippin' In",
         extras = still.copy(visual = VisualUi(levels = Spectrum.simulated(4_321), live = true)),
     )
+    @Test fun nowPlayingHBars() = shot(
+        "now-playing-hbars.png", AppUi(stack = listOf(Screen.Browse, Screen.NowPlaying)), "Chippin' In",
+        extras = still.copy(visual = VisualUi(levels = Spectrum.simulated(4_321), live = true, style = com.oni3xe.oniplayer.ui.VizStyle.HBars)),
+    )
+    @Test fun nowPlayingHBarsPaused() = shot(
+        "now-playing-hbars-paused.png", AppUi(stack = listOf(Screen.Browse, Screen.NowPlaying)), "Chippin' In",
+        extras = still.copy(visual = VisualUi(levels = Spectrum.simulated(4_321), live = true, style = com.oni3xe.oniplayer.ui.VizStyle.HBars)), p = player.copy(isPlaying = false),
+    )
     @Test fun nowPlayingMicPrompt() = shot(
         "now-playing-mic-prompt.png", AppUi(stack = listOf(Screen.Browse, Screen.NowPlaying)), "Chippin' In",
         // The automatic mic prompt is gone: RECORD_AUDIO is only asked after a tap on the fan.

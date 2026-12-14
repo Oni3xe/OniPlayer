@@ -28,11 +28,29 @@ object VisualizerEngine {
     private val _mode = MutableStateFlow(Mode.Off)
     val mode: StateFlow<Mode> = _mode
 
-    @Synchronized
+    /**
+     * The Visualizer delivers its callbacks on the looper of the thread that created it, which was the main thread.
+     * It is created on this thread instead, so the ~20 Hz capture (FFT read, band maths, smoothing) never lands
+     * on the thread that also runs the UI and the player's callbacks.
+     */
+    private val thread by lazy { android.os.HandlerThread("OniVisualizer").apply { start() } }
+    private val handler by lazy { android.os.Handler(thread.looper) }
+
+    /** Starts capture on the player's audio session. Safe to call from any thread; the work runs on the capture thread. */
     fun start(sessionId: Int) {
+        handler.post { startNow(sessionId) }
+    }
+
+    /** Stops capture. Safe to call from any thread. */
+    fun stop() {
+        handler.post { stopNow() }
+    }
+
+    @Synchronized
+    private fun startNow(sessionId: Int) {
         // Session 0 (global output mix) is only the last resort, when the player's session isn't known yet.
         if (viz != null && session == sessionId) return
-        stop()
+        stopNow()
         val v = runCatching { Visualizer(sessionId) }.getOrNull()
         if (v == null) { _mode.value = Mode.Unavailable; return }
         val ok = runCatching {
@@ -64,7 +82,7 @@ object VisualizerEngine {
     }
 
     @Synchronized
-    fun stop() {
+    private fun stopNow() {
         viz?.let { runCatching { it.enabled = false }; runCatching { it.release() } }
         viz = null
         session = 0

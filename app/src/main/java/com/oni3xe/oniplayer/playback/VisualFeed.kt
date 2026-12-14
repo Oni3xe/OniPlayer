@@ -43,6 +43,22 @@ object VisualFeed {
         }
     }
 
+    /**
+     * Groups [levels] into [count] bands (band 0 = bass), each the loudest of the levels it covers, so a narrow peak
+     * is not lost the way linear resampling would drop it.
+     */
+    fun group(levels: FloatArray, count: Int): FloatArray {
+        if (count <= 0) return FloatArray(0)
+        if (levels.isEmpty()) return FloatArray(count)
+        return FloatArray(count) { i ->
+            val lo = (i.toLong() * levels.size / count).toInt().coerceIn(0, levels.size - 1)
+            val hi = (((i + 1).toLong() * levels.size / count).toInt() - 1).coerceIn(lo, levels.size - 1)
+            var m = 0f
+            for (k in lo..hi) if (levels[k] > m) m = levels[k]
+            m.coerceIn(0f, 1f)
+        }
+    }
+
     /** Vertical bars: one height per column, from the FFT band levels. */
     fun bars(levels: FloatArray, count: Int = 20): FloatArray = resample(levels, count)
 

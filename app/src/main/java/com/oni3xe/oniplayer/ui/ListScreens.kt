@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -119,6 +120,27 @@ fun visibleLists(all: List<ListSummary>, filter: ListFilter, sort: ListSort): Li
     } else f.sortedWith(order)
 }
 
+/** Decoded playlist cover images, keyed by path, with the file stamp they were decoded from. */
+object CoverCache {
+    private class Entry(val stamp: Long, val size: Long, val image: ImageBitmap)
+    private val cache = object : android.util.LruCache<String, Entry>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Entry) = value.image.width * value.image.height * 4
+    }
+
+    /** The cached cover for [path], or null. Memory only: no file access, safe on the main thread. */
+    fun peek(path: String): ImageBitmap? = cache.get(path)?.image
+
+    /** IO thread: the cover at [file], decoded again only when the file's stamp or size changed. */
+    fun load(file: File): ImageBitmap? {
+        val stamp = file.lastModified()
+        val size = file.length()
+        cache.get(file.path)?.let { if (it.stamp == stamp && it.size == size) return it.image }
+        val img = runCatching { BitmapFactory.decodeFile(file.path)?.asImageBitmap() }.getOrNull()
+        if (img == null) cache.remove(file.path) else cache.put(file.path, Entry(stamp, size, img))
+        return img
+    }
+}
+
 /** 2x2 mosaic of the first four distinct albums, the glitch cover, or the picked image. */
 @Composable
 fun PlaylistCover(list: ListSummary, modifier: Modifier, coverDir: String? = null) {
@@ -128,9 +150,11 @@ fun PlaylistCover(list: ListSummary, modifier: Modifier, coverDir: String? = nul
         list.cover == Playlist.COVER_GLITCH -> GlitchCover(list.name.hashCode(), modifier.clip(shape))
         list.cover == Playlist.COVER_IMAGE && coverDir != null -> {
             val file = if (list.coverPath.isNotEmpty()) File(list.coverPath) else File(coverDir, list.id.toString())
-            val stamp = file.lastModified()
-            val img by produceState<ImageBitmap?>(null, file.path, stamp) {
-                value = withContext(Dispatchers.IO) { runCatching { BitmapFactory.decodeFile(file.path)?.asImageBitmap() }.getOrNull() }
+            // A decoded cover is kept in memory and drawn on the first frame; the file is only checked (and decoded
+            // again if it changed) off the main thread, so reopening Lists never starts from the mosaic.
+            val cached = remember(file.path) { CoverCache.peek(file.path) }
+            val img by produceState(cached, file.path) {
+                value = withContext(Dispatchers.IO) { CoverCache.load(file) } ?: cached
             }
             val i = img
             if (i != null) Image(i, contentDescription = "Playlist cover", contentScale = ContentScale.Crop, modifier = modifier.clip(shape)) else Mosaic(list.tracks, modifier)
@@ -183,9 +207,9 @@ fun GlitchCover(seed: Int, modifier: Modifier) {
 
 /** Playlists page (design 03): create / import, filters, sort, mosaic rows, smart lists in gold. */
 @Composable
-fun PlaylistsScreen(playlists: List<PlaylistView>, a: OniActions, ui: AppUi = AppUi(), lib: Library = Library(emptyList()), extras: OniExtras = OniExtras(), player: PlayerUi = PlayerUi()) {
+fun PlaylistsScreen(playlists: List<PlaylistView>, a: OniActions, ui: AppUi = AppUi(), lib: Library = Library(emptyList()), extras: OniExtras = OniExtras(), player: PlayerUi = PlayerUi(), cached: List<ListSummary>? = null) {
     val t = CybrTheme.tokens
-    val all = remember(playlists, lib, extras.stats) { listSummaries(playlists, lib, extras) }
+    val all = cached ?: remember(playlists, lib, extras.stats) { listSummaries(playlists, lib, extras) }
     val shown = remember(all, ui.listFilter, ui.listSort) { visibleLists(all, ui.listFilter, ui.listSort) }
     Page(
         "Playlists",
@@ -224,7 +248,7 @@ fun PlaylistsScreen(playlists: List<PlaylistView>, a: OniActions, ui: AppUi = Ap
                 )
             }
         if (shown.isEmpty()) HudEmptyState(if (ui.listFilter == ListFilter.Pinned) "NOTHING PINNED  //  LONG-PRESS A LIST" else "NO PLAYLISTS", Modifier.fillMaxSize())
-        else EntryList(rows, Modifier.padding(top = t.spacing.m))
+        else EntryList(rows, Modifier.padding(top = t.spacing.m), scrollKey = "lists")
     }
 }
 
@@ -253,9 +277,9 @@ private fun ListRowItem(l: ListSummary, a: OniActions, ui: AppUi, extras: OniExt
 
 /** Playlist detail (backdrop of design 05): header, play / shuffle, + add / edit / export, the tracks. */
 @Composable
-fun PlaylistDetail(id: Long, playlists: List<PlaylistView>, lib: Library, a: OniActions, ui: AppUi = AppUi(), extras: OniExtras = OniExtras()) {
+fun PlaylistDetail(id: Long, playlists: List<PlaylistView>, lib: Library, a: OniActions, ui: AppUi = AppUi(), extras: OniExtras = OniExtras(), cached: List<ListSummary>? = null) {
     val t = CybrTheme.tokens
-    val all = remember(playlists, lib, extras.stats) { listSummaries(playlists, lib, extras) }
+    val all = cached ?: remember(playlists, lib, extras.stats) { listSummaries(playlists, lib, extras) }
     val l = all.firstOrNull { it.id == id }
     val view = playlists.firstOrNull { it.playlist.id == id }
     var editing by remember(id) { mutableStateOf(ui.editPlaylistId == id) }
@@ -267,19 +291,16 @@ fun PlaylistDetail(id: Long, playlists: List<PlaylistView>, lib: Library, a: Oni
     ) {
         if (l == null) { HudEmptyState("PLAYLIST GONE", Modifier.fillMaxSize()); return@Page }
         val context = PlayContext(l.name, l.id)
-        val head: @Composable () -> Unit = {
-            Column(Modifier.fillMaxWidth().padding(horizontal = t.spacing.l, vertical = t.spacing.l), verticalArrangement = Arrangement.spacedBy(t.spacing.l)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(t.spacing.xl)) {
-                    PlaylistCover(l, Modifier.size(132.dp), extras.coverDir)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        val land = LocalLandscape.current
+        val info: @Composable ColumnScope.() -> Unit = {
                         Text(if (l.smart != null) "PLAYLIST · SMART" else "PLAYLIST · MINE", style = t.type.data.copy(fontSize = 10.sp), color = if (l.smart != null) t.colors.gold else t.colors.textMuted)
-                        Text(l.name.uppercase(), style = t.type.display.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold), color = if (l.smart != null) t.colors.gold else t.colors.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(l.name.uppercase(), style = t.type.display.copy(fontSize = if (land) 20.sp else 28.sp, fontWeight = FontWeight.Bold), color = if (l.smart != null) t.colors.gold else t.colors.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text("%d TRK · %s".format(l.tracks.size, formatTime(l.durationMs)), style = t.type.data, color = t.colors.cyan)
                         val artists = l.tracks.map { it.artist }.distinct().size
                         Text((if (l.smart != null) "AUTO · " else "EDITED " + ageLabel(extras.now, l.editedAt) + " AGO · ") + artists + " ARTISTS", style = t.type.data.copy(fontSize = 10.sp), color = t.colors.textMuted)
                         if (l.note.isNotBlank()) Text(l.note, style = t.type.caption, color = t.colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
+        }
+        val bars: @Composable ColumnScope.() -> Unit = {
                 // Toolbar: every row is a set of equal-height cells that fill the width, edge to edge.
                 HudToolbar {
                     CutButton("> Play", Modifier.weight(1.4f), filled = true, fillCell = true, enabled = l.tracks.isNotEmpty(), contentDescription = "Play") { a.playFrom(l.tracks, 0, context) }
@@ -292,6 +313,8 @@ fun PlaylistDetail(id: Long, playlists: List<PlaylistView>, lib: Library, a: Oni
                     }
                     CutButton("Export", Modifier.weight(1f), bracket = false, fillCell = true, selected = ui.export != null, accent = t.colors.cyan, contentDescription = "Export playlist") { a.openExport(id) }
                 }
+        }
+        val editBars: @Composable ColumnScope.() -> Unit = {
                 if (editing && view != null) {
                     HudToolbar {
                         CutButton("Rename", Modifier.weight(1f), fillCell = true, contentDescription = "Rename playlist") { a.showDialog(Dialog.Rename(id, view.playlist.name)) }
@@ -304,6 +327,24 @@ fun PlaylistDetail(id: Long, playlists: List<PlaylistView>, lib: Library, a: Oni
                         CutButton("Reset to default art", Modifier.weight(1.4f), fillCell = true, enabled = view.playlist.cover == Playlist.COVER_IMAGE, contentDescription = "Reset to default art") { a.resetPlaylistImage(id) }
                     }
                 }
+        }
+        val head: @Composable () -> Unit = {
+            Column(Modifier.fillMaxWidth().padding(horizontal = t.spacing.l, vertical = if (land) t.spacing.m else t.spacing.l), verticalArrangement = Arrangement.spacedBy(if (land) t.spacing.m else t.spacing.l)) {
+                if (land) {
+                    // Sideways: the cover and the facts on the left, the toolbars on the right, so Play is on screen at once.
+                    Row(horizontalArrangement = Arrangement.spacedBy(t.spacing.xl)) {
+                        PlaylistCover(l, Modifier.size(104.dp), extras.coverDir)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp), content = info)
+                        Column(Modifier.weight(1.1f), verticalArrangement = Arrangement.spacedBy(t.spacing.m), content = bars)
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(t.spacing.xl)) {
+                        PlaylistCover(l, Modifier.size(132.dp), extras.coverDir)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp), content = info)
+                    }
+                    bars()
+                }
+                editBars()
             }
         }
         val entries = buildList {
@@ -355,20 +396,16 @@ fun BoxScope.ExportSheet(e: ExportUi, playlists: List<PlaylistView>, lib: Librar
         PlaylistExporter.render(l.name, l.tracks.map { OniViewModel.exportTrack(it) }, o, ExportPlace(extras.rootAbsolute, OniViewModel.DEFAULT_DEST))
     }
     Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.62f)).hudPress(rememberHudPress(), role = null) { a.closeExport() })
-    Column(
-        Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-            .cutFrame(14.dp, t.colors.red, hudPanelColor())
-            .hudPress(rememberHudPress(), role = null) { }
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = t.spacing.xl, vertical = t.spacing.l)
-            .semantics { contentDescription = "Export sheet" },
-        verticalArrangement = Arrangement.spacedBy(t.spacing.m),
-    ) {
+    val land = LocalLandscape.current
+    val m3u = o.format != ExportFormat.JSON
+    val header: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("// EXPORT", style = t.type.header.copy(fontSize = 20.sp), color = t.colors.red)
             Text("  " + l.name.uppercase() + " · " + l.tracks.size + " TRK", style = t.type.data, color = t.colors.cyan, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             CutButton("Esc", height = 32.dp, contentDescription = "Close export", onClick = a::closeExport)
         }
+    }
+    val formatBlock: @Composable ColumnScope.() -> Unit = {
         SectionLabel("Format")
         Row(horizontalArrangement = Arrangement.spacedBy(t.spacing.m)) {
             ExportFormat.entries.forEach { f ->
@@ -376,7 +413,7 @@ fun BoxScope.ExportSheet(e: ExportUi, playlists: List<PlaylistView>, lib: Librar
                 val press = rememberHudPress()
                 val look = cutLook(press, true, sel, false)
                 Column(
-                    Modifier.weight(1f).height(76.dp).semantics { contentDescription = "Format " + f.label }
+                    Modifier.weight(1f).height(if (land) 60.dp else 76.dp).semantics { contentDescription = "Format " + f.label }
                         .hudPress(press, pulseGlitch = true, onClick = { a.updateExport(o.copy(format = f)) })
                         .cutFrame(10.dp, look.frame, look.fill, look.glow).padding(10.dp),
                 ) {
@@ -385,14 +422,17 @@ fun BoxScope.ExportSheet(e: ExportUi, playlists: List<PlaylistView>, lib: Librar
                 }
             }
         }
+    }
+    val pathsBlock: @Composable ColumnScope.() -> Unit = {
         SectionLabel("Paths")
         Row(horizontalArrangement = Arrangement.spacedBy(t.spacing.m)) {
             PathMode.entries.forEach { m -> CutChip(m.label, o.paths == m, contentDescription = "Paths " + m.label) { a.updateExport(o.copy(paths = m)) } }
         }
-        val m3u = o.format != ExportFormat.JSON
         HudCheck("#EXTINF duration + artist - title", o.extinf && m3u, enabled = m3u) { a.updateExport(o.copy(extinf = it)) }
         HudCheck("#PLAYLIST name header", o.header && m3u, enabled = m3u) { a.updateExport(o.copy(header = it)) }
         HudCheck("Embed cover (JSON only)", o.embedArtwork && !m3u, enabled = !m3u) { a.updateExport(o.copy(embedArtwork = it)) }
+    }
+    val previewBlock: @Composable ColumnScope.() -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
             SectionLabel("Preview", Modifier.weight(1f))
             val kb = preview.bytes.size / 1024f
@@ -413,10 +453,46 @@ fun BoxScope.ExportSheet(e: ExportUi, playlists: List<PlaylistView>, lib: Librar
             Text((extrasRoot(extras) + "/" + OniViewModel.DEFAULT_DEST + "/" + preview.fileName), style = t.type.data.copy(fontSize = 10.sp), color = t.colors.cyan, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Text("PICK ON SAVE", style = t.type.data.copy(fontSize = 10.sp), color = t.colors.red)
         }
+    }
+    val buttons: @Composable () -> Unit = {
         Row(horizontalArrangement = Arrangement.spacedBy(t.spacing.m)) {
             CutButton("Share", Modifier.weight(1f), height = 48.dp, enabled = !e.busy, contentDescription = "Share export", onClick = a::shareExport)
             CutButton("Save ." + o.format.ext, Modifier.weight(1.6f), filled = true, height = 48.dp, enabled = !e.busy, contentDescription = "Save export", onClick = a::saveExport)
         }
+    }
+    if (land) {
+        // Sideways the sheet fills the window: options left, preview right, Share and Save pinned under both.
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxSize()
+                .cutFrame(14.dp, t.colors.red, hudPanelColor())
+                .hudPress(rememberHudPress(), role = null) { }
+                .padding(horizontal = t.spacing.xl, vertical = t.spacing.m)
+                .semantics { contentDescription = "Export sheet" },
+            verticalArrangement = Arrangement.spacedBy(t.spacing.s),
+        ) {
+            header()
+            Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(t.spacing.xl)) {
+                Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(t.spacing.s)) { formatBlock(); pathsBlock() }
+                Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(t.spacing.s)) { previewBlock() }
+            }
+            buttons()
+        }
+    } else {
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .cutFrame(14.dp, t.colors.red, hudPanelColor())
+                .hudPress(rememberHudPress(), role = null) { }
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = t.spacing.xl, vertical = t.spacing.l)
+                .semantics { contentDescription = "Export sheet" },
+            verticalArrangement = Arrangement.spacedBy(t.spacing.m),
+        ) {
+            header()
+        formatBlock()
+        pathsBlock()
+        previewBlock()
+        buttons()
+    }
     }
 }
 
@@ -428,7 +504,8 @@ fun CreateNameScreen(ui: AppUi, lib: Library, player: PlayerUi, a: OniActions) {
     val t = CybrTheme.tokens
     val c = ui.create
     Page("New playlist", dock = {}, status = { Text("STEP 01/02", style = t.type.data, color = t.colors.cyan) }) {
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = t.spacing.l, vertical = t.spacing.l), verticalArrangement = Arrangement.spacedBy(t.spacing.l)) {
+        val land = LocalLandscape.current
+        val nameBlock: @Composable ColumnScope.() -> Unit = {
             StepTabs(1)
             HudTextField(
                 value = c.name, onValueChange = { v -> a.updateCreate { it.copy(name = v.take(40)) } },
@@ -439,6 +516,8 @@ fun CreateNameScreen(ui: AppUi, lib: Library, player: PlayerUi, a: OniActions) {
                 value = c.note, onValueChange = { v -> a.updateCreate { it.copy(note = v.take(200)) } },
                 label = "Note · optional", placeholder = "add a note", modifier = Modifier.fillMaxWidth(),
             )
+        }
+        val coverBlock: @Composable ColumnScope.() -> Unit = {
             SectionLabel("Cover")
             Row(horizontalArrangement = Arrangement.spacedBy(t.spacing.m)) {
                 val preview = ListSummary(0, c.name.ifBlank { "new" }, c.selected.mapNotNull { lib.byUri[it] })
@@ -468,17 +547,32 @@ fun CreateNameScreen(ui: AppUi, lib: Library, player: PlayerUi, a: OniActions) {
                     }
                 }
             }
+        }
+        val seedBlock: @Composable ColumnScope.() -> Unit = {
             SectionLabel("Seed from")
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(t.spacing.m)) {
-                SeedChoice.entries.forEach { s ->
-                    val label = when (s) {
-                        SeedChoice.Queue -> "Queue · " + player.queue.size
-                        else -> s.label
+            SeedChoice.entries.chunked(if (land) 2 else SeedChoice.entries.size).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(t.spacing.m)) {
+                    row.forEach { s ->
+                        val label = when (s) {
+                            SeedChoice.Queue -> "Queue · " + player.queue.size
+                            else -> s.label
+                        }
+                        CutChip(label, c.seed == s, Modifier.weight(if (land) 1f else chipWeight(label)), contentDescription = "Seed " + s.label) { a.createSeed(s) }
                     }
-                    CutChip(label, c.seed == s, Modifier.weight(chipWeight(label)), contentDescription = "Seed " + s.label) { a.createSeed(s) }
                 }
             }
             if (c.selected.isNotEmpty()) Text("%02d TRACKS PRESELECTED".format(c.selected.size), style = t.type.data.copy(fontSize = 10.sp), color = t.colors.cyan)
+        }
+        if (land) {
+            // Sideways: name and note on the left, the cover and seed choices on the right, so nothing scrolls off.
+            Row(Modifier.fillMaxWidth().weight(1f).padding(horizontal = t.spacing.l, vertical = t.spacing.m), horizontalArrangement = Arrangement.spacedBy(t.spacing.xl)) {
+                Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(t.spacing.m)) { nameBlock() }
+                Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(t.spacing.m)) { coverBlock(); seedBlock() }
+            }
+        } else {
+            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = t.spacing.l, vertical = t.spacing.l), verticalArrangement = Arrangement.spacedBy(t.spacing.l)) {
+                nameBlock(); coverBlock(); seedBlock()
+            }
         }
         ActionBar {
             CutButton("Back", Modifier.weight(1f), height = 48.dp, onClick = a::back)
@@ -536,7 +630,9 @@ fun CreateTracksScreen(ui: AppUi, lib: Library, a: OniActions) {
     val state = rememberLazyListState()
     val scope = rememberCoroutineScope()
     Page(if (c.targetId != null) "Add tracks" else "Add tracks", dock = {}, status = { Text(if (c.targetId != null) "+ ADD" else "STEP 02/02", style = t.type.data, color = t.colors.cyan) }) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = t.spacing.l, vertical = t.spacing.m), verticalArrangement = Arrangement.spacedBy(t.spacing.m)) {
+        val land = LocalLandscape.current
+        val header: @Composable (Modifier) -> Unit = { mod ->
+        Column(mod.padding(horizontal = t.spacing.l, vertical = t.spacing.m), verticalArrangement = Arrangement.spacedBy(t.spacing.m)) {
             Row {
                 Text("TARGET › ", style = t.type.data, color = t.colors.textMuted)
                 Text(c.name.uppercase(), style = t.type.label, color = t.colors.cyan, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -545,11 +641,16 @@ fun CreateTracksScreen(ui: AppUi, lib: Library, a: OniActions) {
                 HudTextField(value = c.query, onValueChange = { v -> a.updateCreate { it.copy(query = v) } }, label = "Search", placeholder = "title, artist, album", modifier = Modifier.fillMaxWidth())
                 Text("" + list.size + " HITS", style = t.type.data.copy(fontSize = 10.sp), color = t.colors.textMuted, modifier = Modifier.align(Alignment.CenterEnd).padding(end = t.spacing.l))
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(t.spacing.m)) {
-                TrackFilter.entries.forEach { f -> CutChip(f.label, c.filter == f, Modifier.weight(chipWeight(f.label)), contentDescription = "Filter " + f.label) { a.updateCreate { it.copy(filter = f) } } }
+            // The narrow left pane sideways takes the filters two by two so their names stay whole.
+            TrackFilter.entries.chunked(if (land) 2 else TrackFilter.entries.size).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(t.spacing.m)) {
+                    row.forEach { f -> CutChip(f.label, c.filter == f, Modifier.weight(if (land) 1f else chipWeight(f.label)), contentDescription = "Filter " + f.label) { a.updateCreate { it.copy(filter = f) } } }
+                }
             }
         }
-        Row(Modifier.fillMaxWidth().weight(1f)) {
+        }
+        val listRow: @Composable (Modifier) -> Unit = { mod ->
+        Row(mod) {
             HudList(list, Modifier.weight(1f).fillMaxHeight(), key = { it.uri }, empty = "NO MATCH", state = state, scrollbar = false) { tr ->
                 val on = tr.uri in selected
                 HudListRow(
@@ -581,6 +682,17 @@ fun CreateTracksScreen(ui: AppUi, lib: Library, a: OniActions) {
                     )
                 }
             }
+        }
+        }
+        if (land) {
+            // Sideways: the search and filters sit left of the list instead of above it.
+            Row(Modifier.fillMaxWidth().weight(1f)) {
+                header(Modifier.weight(0.42f).fillMaxHeight().verticalScroll(rememberScrollState()))
+                listRow(Modifier.weight(0.58f).fillMaxHeight())
+            }
+        } else {
+            header(Modifier.fillMaxWidth())
+            listRow(Modifier.fillMaxWidth().weight(1f))
         }
         val picked = c.selected.mapNotNull { lib.byUri[it] }
         ActionBar(lead = {

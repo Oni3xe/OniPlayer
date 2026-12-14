@@ -1,5 +1,6 @@
 package com.oni3xe.oniplayer.ui
 
+import com.oni3xe.oniplayer.BuildConfig
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -114,22 +115,24 @@ fun PaneHost(
     a: OniActions,
     themeState: ChromekitThemeState?,
     extras: OniExtras,
+    lists: List<ListSummary>? = null,
 ) {
     val items = remember { Pane.entries.map { HudStripItem(it.label, it.number, it.segment) } }
+    val position = LocalPlaybackPosition.current
     HudPaneScaffold(
         items = items,
         selected = pane.ordinal,
-        onSelect = { a.selectPane(Pane.entries[it]) },
-        deckBar = if (player.hasItem) deckBarState(player, ui.playContext, a) else null,
+        onSelect = { if (BuildConfig.FRAME_LOG) UiDiag.mark("TAB " + Pane.entries[it].label); a.selectPane(Pane.entries[it]) },
+        deckBar = if (player.hasItem) deckBarState(player, ui.playContext, a, position?.let { s -> { s.longValue } }) else null,
         deckHiddenOnPage = Pane.Now.ordinal,
         onDeckOpen = { a.selectPane(Pane.Now) },
-        footer = { NowHint(a) },
+        footer = if (LocalLandscape.current) null else ({ NowHint(a) }),
     ) { page ->
         val p = Pane.entries[page]
         val screen = if (p == pane) ui.screen else Nav.root(p)
         when (screen) {
             Screen.Settings -> SettingsScreen(ui, lib, a, themeState)
-            Screen.Playlists -> PlaylistsScreen(playlists, a, ui, lib, extras, player)
+            Screen.Playlists -> PlaylistsScreen(playlists, a, ui, lib, extras, player, lists)
             Screen.NowPlaying -> NowPlayingScreen(player, a, ui, lib, extras)
             Screen.Queue -> QueueScreen(player, a)
             Screen.Eq -> EqScreen(eq, a)

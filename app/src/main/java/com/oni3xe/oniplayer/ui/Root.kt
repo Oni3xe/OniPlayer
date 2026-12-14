@@ -26,6 +26,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,7 +62,9 @@ fun OniRoot(vm: OniViewModel) {
         vm.controller = controller
         onDispose { if (vm.controller === controller) vm.controller = null }
     }
-    val player = rememberPlayerUi(controller, lib)
+    // The position ticks twice a second; it lives in its own state so a tick redraws the seek and deck bars, not the screen.
+    val position = remember { mutableLongStateOf(0L) }
+    val player = rememberPlayerUi(controller, lib, position)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             // Read + write when the provider grants both (the tag editor writes files); read-only otherwise.
@@ -135,20 +138,21 @@ fun OniRoot(vm: OniViewModel) {
     LaunchedEffect(runViz, session) { if (runViz) VisualizerEngine.start(session) else VisualizerEngine.stop() }
     DisposableEffect(Unit) { onDispose { VisualizerEngine.stop() } }
     val vizMode by VisualizerEngine.mode.collectAsState()
-    val levels by VisualizerEngine.levels.collectAsState()
-    val visual = VisualUi(
-        levels = levels,
-        live = vizMode == VisualizerEngine.Mode.Live,
-        prompt = false,
-        denied = !perm.granted && perm.denied,
-        style = vizStyle,
-        explain = perm.step == VizPermission.Step.Explain,
-        granted = perm.granted,
-    )
-    val extras = OniExtras(
-        stats = stats, visual = visual, rootAbsolute = remember(ui.rootLabel) { vm.rootAbsolute },
-        coverDir = remember { java.io.File(context.filesDir, "covers").path },
-    )
+    // The live bands arrive ~20 times a second. They are never read here: the draw lambdas read this state, so a
+    // frame redraws the visualizer and does not recompose the app.
+    val levelsState = VisualizerEngine.levels.collectAsState()
+    val levelsNow = remember(levelsState) { { levelsState.value } }
+    val live = vizMode == VisualizerEngine.Mode.Live
+    val denied = !perm.granted && perm.denied
+    val explain = perm.step == VizPermission.Step.Explain
+    val visual = remember(levelsNow, live, denied, vizStyle, explain, perm.granted) {
+        VisualUi(levelsNow = levelsNow, live = live, prompt = false, denied = denied, style = vizStyle, explain = explain, granted = perm.granted)
+    }
+    val rootAbsolute = remember(ui.rootLabel) { vm.rootAbsolute }
+    val coverDir = remember { java.io.File(context.filesDir, "covers").path }
+    val extras = remember(stats, visual, rootAbsolute, coverDir) {
+        OniExtras(stats = stats, visual = visual, rootAbsolute = rootAbsolute, coverDir = coverDir)
+    }
 
     val actions = remember(vm) {
         object : OniActions by vm {
@@ -173,7 +177,9 @@ fun OniRoot(vm: OniViewModel) {
             modifier = Modifier.safeDrawingPadding().padding(8.dp),
             backdrop = { ThemeBackdrop(theme) },
         ) {
-            OniContent(ui, lib, playlists, player, eq, vm.hasRoot, actions, themeState = theme, extras = extras)
+            CompositionLocalProvider(LocalPlaybackPosition provides position) {
+                OniContent(ui, lib, playlists, player, eq, vm.hasRoot, actions, themeState = theme, extras = extras)
+            }
         }
       }
     }
@@ -198,25 +204,30 @@ fun OniContent(
     themeState: ChromekitThemeState? = null,
     extras: OniExtras = OniExtras(),
 ) {
+    // The Playlists rows are built once per data change here, above the pager: the Lists page is disposed whenever the
+    // user leaves it, and used to rebuild every list (and sort the smart lists) on the main thread on each open.
+    val lists = remember(playlists, lib, extras.stats) { listSummaries(playlists, lib, extras) }
     // System Back is always handled here: the app never closes without the exit prompt (see [afterBack]).
     val favs = remember(extras.stats) { extras.stats.filterValues { it.favourite }.keys }
-    CompositionLocalProvider(LocalFavourites provides favs, LocalArtFxFrame provides extras.frameMs) {
+    // Scroll positions live here, above the pager, so they survive leaving and reopening a pane or a Library tab.
+    val scrolls = remember { ListScrollStates() }
+    CompositionLocalProvider(LocalFavourites provides favs, LocalArtFxFrame provides extras.frameMs, LocalListScrolls provides scrolls) {
     BackHandler(enabled = true) { a.back() }
     // Each screen is a Page: header, tabs (main pages), body, mini player (browse-type pages), dock.
     val mini: @Composable () -> Unit = { if (ui.screen.showsMini && player.hasItem) MiniPlayer(player, a, ui.playContext) }
     CompositionLocalProvider(LocalMiniPlayer provides mini) {
         val overlay = remember { HudOverlayState() }
         CompositionLocalProvider(LocalHudOverlay provides overlay) {
-        Box(Modifier.fillMaxSize()) {
+        ProvideLandscape {
           Box(Modifier.fillMaxSize().hudBackdrop(overlay.open || ui.dialog != null || (ui.export != null && ui.screen is Screen.PlaylistScreen))) {
             val pane = Nav.paneOf(ui.screen)
             if (pane != null) {
-                PaneHost(pane, ui, lib, playlists, player, eq, hasRoot, a, themeState, extras)
+                PaneHost(pane, ui, lib, playlists, player, eq, hasRoot, a, themeState, extras, lists)
             } else when (val s = ui.screen) {
                 is Screen.ArtistScreen -> ArtistDetail(s.name, lib, a)
                 is Screen.AlbumScreen -> AlbumDetail(s.key, lib, a)
                 Screen.Search -> SearchScreen(ui.query, lib, a)
-                is Screen.PlaylistScreen -> PlaylistDetail(s.id, playlists, lib, a, ui, extras)
+                is Screen.PlaylistScreen -> PlaylistDetail(s.id, playlists, lib, a, ui, extras, lists)
                 is Screen.CropCover -> CropCoverScreen(s.playlistId, s.uri, a)
                 Screen.CreateName -> CreateNameScreen(ui, lib, player, a)
                 Screen.CreateTracks -> CreateTracksScreen(ui, lib, a)
@@ -250,12 +261,15 @@ private fun rememberController(): MediaController? {
 
 /** Snapshot of the controller: queue on player events, position on a 500 ms tick. */
 @Composable
-private fun rememberPlayerUi(controller: MediaController?, lib: Library): PlayerUi {
+private fun rememberPlayerUi(controller: MediaController?, lib: Library, position: androidx.compose.runtime.MutableLongState): PlayerUi {
     var state by remember { mutableStateOf(PlayerUi()) }
     LaunchedEffect(controller, lib) {
         val c = controller ?: return@LaunchedEffect
-        fun read(): PlayerUi {
-            val queue = (0 until c.mediaItemCount).map { i ->
+        // The queue is walked only when it can have changed; a play/pause or loading event reuses the last list, so a
+        // long queue is not rebuilt on the main thread for every player event.
+        var queue = emptyList<QueueEntry>()
+        fun read(rebuildQueue: Boolean = true): PlayerUi {
+            if (rebuildQueue) queue = (0 until c.mediaItemCount).map { i ->
                 val item = c.getMediaItemAt(i)
                 val tr = lib.byUri[item.mediaId]
                 QueueEntry(item.mediaId, tr?.title ?: item.mediaMetadata.title?.toString().orEmpty(), tr?.artist ?: item.mediaMetadata.artist?.toString().orEmpty())
@@ -278,14 +292,19 @@ private fun rememberPlayerUi(controller: MediaController?, lib: Library): Player
             )
         }
         state = read()
+        position.longValue = state.positionMs
         val listener = object : Player.Listener {
-            override fun onEvents(player: Player, events: Player.Events) { state = read() }
+            override fun onEvents(player: Player, events: Player.Events) {
+                state = read(rebuildQueue = events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_METADATA_CHANGED, Player.EVENT_PLAYLIST_METADATA_CHANGED))
+                position.longValue = state.positionMs
+            }
         }
         c.addListener(listener)
         try {
             while (true) {
                 delay(500)
-                state = state.copy(positionMs = c.currentPosition, isPlaying = c.isPlaying)
+                position.longValue = c.currentPosition
+                if (c.isPlaying != state.isPlaying) state = state.copy(isPlaying = c.isPlaying)
             }
         } finally {
             c.removeListener(listener)

@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,8 +36,8 @@ fun OniDialogs(dialog: Dialog?, playlists: List<PlaylistView>, a: OniActions) {
     val close = { a.showDialog(null) }
     when (dialog) {
         null -> Unit
-        is Dialog.AddTo -> Panel("Add ${dialog.uris.size} to playlist", close) {
-            HudList(playlists, Modifier.heightIn(max = 320.dp), key = { it.playlist.id }, scrollbar = true) { p ->
+        is Dialog.AddTo -> Panel("Add ${dialog.uris.size} to playlist", close, scroll = false) {
+            HudList(playlists, Modifier.heightIn(max = if (LocalLandscape.current) 132.dp else 320.dp), key = { it.playlist.id }, scrollbar = true) { p ->
                 HudListRow(p.playlist.name, subtitle = "${p.items.size} TRK") { a.addToPlaylist(p.playlist.id, dialog.uris) }
             }
             HudWindowButtonRow(
@@ -68,12 +70,12 @@ fun OniDialogs(dialog: Dialog?, playlists: List<PlaylistView>, a: OniActions) {
             }
             HudWindowButtonRow(listOf(HudRowButton("Back", onClick = close)))
         }
-        is Dialog.AppendTo -> Panel("Add to another playlist", close) {
+        is Dialog.AppendTo -> Panel("Add to another playlist", close, scroll = false) {
             val t = CybrTheme.tokens
             val others = playlists.filter { it.playlist.id != dialog.id }
             Text("Tracks already in the chosen playlist are skipped.", style = t.type.caption, color = t.colors.textMuted)
             if (others.isEmpty()) Text("NO OTHER PLAYLISTS", style = t.type.data, color = t.colors.textMuted)
-            HudList(others, Modifier.heightIn(max = 320.dp), key = { it.playlist.id }, scrollbar = true) { pl ->
+            HudList(others, Modifier.heightIn(max = if (LocalLandscape.current) 132.dp else 320.dp), key = { it.playlist.id }, scrollbar = true) { pl ->
                 HudListRow(pl.playlist.name, subtitle = pl.items.size.toString() + " TRK") { a.appendPlaylistTo(dialog.id, pl.playlist.id) }
             }
             HudWindowButtonRow(listOf(HudRowButton("Back", onClick = close)))
@@ -132,15 +134,16 @@ fun NamePromptPanel(title: String, name: String, onName: (String) -> Unit, ok: S
 }
 
 @Composable
-private fun Panel(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
-    ComposeDialog(onDismissRequest = onDismiss) { PanelBody(title, content) }
+private fun Panel(title: String, onDismiss: () -> Unit, scroll: Boolean = true, content: @Composable () -> Unit) {
+    ComposeDialog(onDismissRequest = onDismiss) { PanelBody(title, scroll, content) }
 }
 
 @Composable
-private fun PanelBody(title: String, content: @Composable () -> Unit) {
+internal fun PanelBody(title: String, scroll: Boolean = true, content: @Composable () -> Unit) {
     val t = CybrTheme.tokens
+    // A window taller than a sideways screen scrolls inside its frame (windows that hold a list cap it instead).
     Column(
-        Modifier.fillMaxWidth().hudPanel().hudSolidPanel().padding(t.spacing.l),
+        Modifier.fillMaxWidth().hudPanel().hudSolidPanel().then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(t.spacing.l),
         verticalArrangement = Arrangement.spacedBy(t.spacing.m),
     ) {
         Text("// ${title.uppercase()}", style = t.type.header, color = t.colors.red)
