@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Profile builds install next to the release and the dev build (applicationIdSuffix .profile): a different name tells them apart. -->
+    <string name="app_name">OniPlayer profile</string>
+</resources>

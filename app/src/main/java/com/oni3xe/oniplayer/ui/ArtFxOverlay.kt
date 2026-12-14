@@ -13,6 +13,8 @@ import kotlinx.coroutines.delay
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -43,7 +45,8 @@ fun Modifier.artFx(pinnedMs: Long?): Modifier {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val state by lifecycle.currentStateFlow.collectAsStateWithLifecycle()
     val visible = state.isAtLeast(Lifecycle.State.STARTED)
-    val motion = ArtFx.motionAllowed(scale, reduce, visible) && pinnedMs == null && LocalPaneActive.current
+    val motion = ArtFx.motionAllowed(scale, reduce, visible) && pinnedMs == null
+    val paneActive = LocalPaneActive.current
     // Milliseconds on the glitch schedule, and the glitch running now (null between glitches).
     val clock = remember { mutableLongStateOf(pinnedMs ?: 0L) }
     val active = remember { mutableStateOf(pinnedMs?.let { ArtFx.glitchAt(it) }) }
@@ -51,22 +54,28 @@ fun Modifier.artFx(pinnedMs: Long?): Modifier {
         if (pinnedMs != null) { clock.longValue = pinnedMs; active.value = ArtFx.glitchAt(pinnedMs); return@LaunchedEffect }
         active.value = null
         if (!motion) return@LaunchedEffect
-        val origin = SystemClock.uptimeMillis()
-        var i = 0
-        var t = 0L
-        while (true) {
-            val start = t + ArtFx.gapMs(i)
-            val g = ArtFx.glitch(i, start)
-            val wait = origin + start - SystemClock.uptimeMillis()
-            if (wait > 0) delay(wait)
-            clock.longValue = start
-            active.value = g
-            do {
-                withFrameMillis { clock.longValue = start + (SystemClock.uptimeMillis() - (origin + start)) }
-            } while (clock.longValue < start + g.durationMs)
+        // The schedule runs only while the pane overlaps the pager's viewport (read here, in the effect, so a pane sliding
+        // in or out is not recomposed); coming back starts a fresh schedule, so nothing catches up on the time spent away.
+        snapshotFlow { paneActive.value }.collectLatest { on ->
             active.value = null
-            t = start + g.durationMs
-            i++
+            if (!on) return@collectLatest
+            val origin = SystemClock.uptimeMillis()
+            var i = 0
+            var t = 0L
+            while (true) {
+                val start = t + ArtFx.gapMs(i)
+                val g = ArtFx.glitch(i, start)
+                val wait = origin + start - SystemClock.uptimeMillis()
+                if (wait > 0) delay(wait)
+                clock.longValue = start
+                active.value = g
+                do {
+                    withFrameMillis { clock.longValue = start + (SystemClock.uptimeMillis() - (origin + start)) }
+                } while (clock.longValue < start + g.durationMs)
+                active.value = null
+                t = start + g.durationMs
+                i++
+            }
         }
     }
     val red = CybrTheme.tokens.colors.red

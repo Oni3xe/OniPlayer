@@ -122,7 +122,7 @@ fun PaneHost(
     HudPaneScaffold(
         items = items,
         selected = pane.ordinal,
-        onSelect = { if (BuildConfig.DEBUG) UiDiag.mark("TAB " + Pane.entries[it].label); a.selectPane(Pane.entries[it]) },
+        onSelect = { if (BuildConfig.FRAME_LOG) UiDiag.mark("TAB " + Pane.entries[it].label); a.selectPane(Pane.entries[it]) },
         deckBar = if (player.hasItem) deckBarState(player, ui.playContext, a, position?.let { s -> { s.longValue } }) else null,
         deckHiddenOnPage = Pane.Now.ordinal,
         onDeckOpen = { a.selectPane(Pane.Now) },

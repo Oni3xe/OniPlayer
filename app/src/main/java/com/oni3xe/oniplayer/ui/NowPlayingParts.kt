@@ -18,6 +18,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
+import androidx.compose.runtime.State
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -55,14 +58,19 @@ enum class SpectrumMode { Live, Simulated, Frozen, Still }
  * read only inside draw lambdas, so a tick redraws and never recomposes.
  */
 @Composable
-fun rememberSpectrumClock(running: Boolean, pinnedMs: Long?): LongState {
+fun rememberSpectrumClock(running: Boolean, pinnedMs: Long?, paneActive: State<Boolean> = AlwaysActive): LongState {
     val now = remember { mutableLongStateOf(pinnedMs ?: 0L) }
     LaunchedEffect(running, pinnedMs) {
         if (pinnedMs != null) { now.longValue = pinnedMs; return@LaunchedEffect }
-        var last = 0L
-        while (running) {
-            withFrameMillis { ms ->
-                if (ms - last >= 33) { now.longValue = ms; last = ms }
+        if (!running) return@LaunchedEffect
+        // Frames are driven only while the pane overlaps the pager's viewport. The flag is read here, in the effect,
+        // so a pane sliding in or out is not recomposed.
+        snapshotFlow { paneActive.value }.collectLatest { on ->
+            var last = 0L
+            while (on) {
+                withFrameMillis { ms ->
+                    if (ms - last >= 33) { now.longValue = ms; last = ms }
+                }
             }
         }
     }
@@ -265,9 +273,10 @@ fun EdgeGlow(
     pinnedMs: Long?,
     description: String,
     modifier: Modifier = Modifier,
+    paneActive: State<Boolean> = AlwaysActive,
 ) {
     val t = CybrTheme.tokens
-    val clock = rememberSpectrumClock(running = running, pinnedMs = pinnedMs)
+    val clock = rememberSpectrumClock(running = running, pinnedMs = pinnedMs, paneActive = paneActive)
     val state = remember { GlowState() }
     val accent = t.colors.red
     Box(

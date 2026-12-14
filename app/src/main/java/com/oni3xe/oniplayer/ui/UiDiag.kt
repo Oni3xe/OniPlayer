@@ -8,7 +8,7 @@ import android.util.Log
 import android.view.FrameMetrics
 
 /**
- * Debug builds only: logs slow UI frames under the tag "OniUI" (adb logcat -s OniUI OniPlay), with the phase that
+ * Debug and profile builds only (BuildConfig.FRAME_LOG): logs slow UI frames under the tag "OniUI" (adb logcat -s OniUI OniPlay), with the phase that
  * took the time, and the last tab switch, so a freeze on a tab change shows which phase it is:
  *   OniUI slow frame 212ms (delay 0 input 0 anim 3 layout 180 draw 14 sync 6 gpu 9) after TAB NOW 40ms ago
  * "layout" includes composition work done in the measure pass; a long "delay" or "anim" is the main thread busy

@@ -14,7 +14,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 
 /**
- * Debug builds only: logs what a stutter is made of, under the tag "OniPlay" (adb logcat -s OniPlay).
+ * Debug and profile builds only (BuildConfig.FRAME_LOG): logs what a stutter is made of, under the tag "OniPlay" (adb logcat -s OniPlay).
  * - the track's format and the decoder that was picked and how long it took to start,
  * - audio underruns (the output ran dry), with the buffer size and time since the last feed,
  * - time from BUFFERING to READY after a start or a seek,

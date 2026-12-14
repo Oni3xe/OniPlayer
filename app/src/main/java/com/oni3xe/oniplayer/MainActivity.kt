@@ -31,7 +31,7 @@ class MainActivity : ComponentActivity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
-        if (BuildConfig.DEBUG) com.oni3xe.oniplayer.ui.UiDiag.attach(this)
+        if (BuildConfig.FRAME_LOG) com.oni3xe.oniplayer.ui.UiDiag.attach(this)
         setContent { OniRoot(vm) }
     }
 }

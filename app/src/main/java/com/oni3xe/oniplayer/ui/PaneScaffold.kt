@@ -22,7 +22,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
@@ -40,6 +43,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -68,10 +72,15 @@ import kotlin.math.roundToInt
  */
 
 /**
- * False inside a pane the pager keeps composed while it is off screen: animations there stop, so a hidden Now
- * Playing page does not keep ticking its visualizer clock or art glitch.
+ * Whether the pane this is read in overlaps the pager's viewport. The pager keeps every pane composed, so a pane
+ * off screen must stop its animations (visualizer clock, art glitch). It is a [State] that never changes identity:
+ * the provider's value is constant, so a pane is not recomposed when it flips, and a reader reads it in an effect
+ * or a draw lambda (a read in composition would recompose that reader on every flip).
  */
-val LocalPaneActive = staticCompositionLocalOf { true }
+val LocalPaneActive = staticCompositionLocalOf<State<Boolean>> { AlwaysActive }
+
+/** The default for a pane that is not in a pager (screens, tests): always active. */
+val AlwaysActive: State<Boolean> = object : State<Boolean> { override val value: Boolean get() = true }
 
 /** True inside a [HudPaneScaffold] page: [Page] drops its header and dock (the strip and the deck bar replace them). */
 val LocalPane = staticCompositionLocalOf { false }
@@ -358,36 +367,68 @@ object HudDeckTransition {
 }
 
 /**
- * The bottom slot of the scaffold. ONE deck bar and ONE footer live here, outside the pager. The
- * slot's height, and the deck's offset and alpha, follow [visible] (read at layout time, so a swipe
- * does not recompose): the deck slides in from below as the pager leaves [HudPaneScaffold]'s hidden
- * page and out again as it returns; the footer does the opposite in the same space.
+ * The bottom heights the pages leave for the slot, in px, measured by [PagerWithSlot] and read by each page's layout.
+ * Each page is laid out ONCE at its own settled height: [deckPx] on a page that shows the deck bar, [footerPx] on the
+ * page the deck is hidden on. The slot then slides over the bottom edge, so a swipe never changes a page's size.
+ */
+@Stable
+private class SlotInsets {
+    var deckPx by mutableIntStateOf(0)
+    var footerPx by mutableIntStateOf(0)
+}
+
+/**
+ * The pager and the bottom slot. ONE deck bar and ONE footer live here, outside the pager, over the pager's bottom
+ * edge. The pages do not shrink as the deck bar slides: each page keeps its settled height ([SlotInsets]), and the deck
+ * slides in from below as the pager leaves [HudPaneScaffold]'s hidden page and out again as it returns, the footer the
+ * other way in the same place. [visible] is read only in the placement block, so a swipe re-places the bar and the
+ * footer and measures nothing: the five composed panes are not measured again on every frame of the transition.
  */
 @Composable
-private fun DeckSlot(visible: () -> Float, deck: (@Composable () -> Unit)?, footer: (@Composable () -> Unit)?, modifier: Modifier = Modifier) {
+private fun PagerWithSlot(
+    visible: () -> Float,
+    insets: SlotInsets,
+    deck: (@Composable () -> Unit)?,
+    footer: (@Composable () -> Unit)?,
+    modifier: Modifier = Modifier,
+    pager: @Composable (Modifier) -> Unit,
+) {
     val deckOn = deck != null
     val footerOn = footer != null
-    val showDeck by remember(deckOn) { derivedStateOf { deckOn && visible() > 0f } }
-    val showFooter by remember(footerOn) { derivedStateOf { footerOn && visible() < 1f } }
+    val showDeck = remember(deckOn) { derivedStateOf { deckOn && visible() > 0f } }
+    val showFooter = remember(footerOn) { derivedStateOf { footerOn && visible() < 1f } }
     Layout(
         content = {
-            if (showDeck) Box(Modifier.layoutId("deck")) { deck?.invoke() }
-            if (showFooter) Box(Modifier.layoutId("footer")) { footer?.invoke() }
+            pager(Modifier.layoutId("pages"))
+            if (deck != null) SlotBox("deck", showDeck, deck)
+            if (footer != null) SlotBox("footer", showFooter, footer)
         },
         modifier = modifier.clipToBounds(),
     ) { measurables, c ->
-        val v = visible().coerceIn(0f, 1f)
         val loose = Constraints(minWidth = c.maxWidth, maxWidth = c.maxWidth, minHeight = 0, maxHeight = Constraints.Infinity)
         val d = measurables.firstOrNull { it.layoutId == "deck" }?.measure(loose)
         val f = measurables.firstOrNull { it.layoutId == "footer" }?.measure(loose)
         val dh = d?.height ?: 0
         val fh = f?.height ?: 0
-        layout(c.maxWidth, HudDeckTransition.slotHeight(v, dh, fh)) {
-            // The deck rises from below as it appears; the footer sinks the other way in the same space.
-            d?.placeRelativeWithLayer(0, ((1f - v) * dh).roundToInt()) { alpha = v }
-            f?.placeRelativeWithLayer(0, (v * fh).roundToInt()) { alpha = 1f - v }
+        if (insets.deckPx != dh) insets.deckPx = dh
+        if (insets.footerPx != fh) insets.footerPx = fh
+        val pages = measurables.first { it.layoutId == "pages" }.measure(Constraints.fixed(c.maxWidth, c.maxHeight))
+        layout(c.maxWidth, c.maxHeight) {
+            pages.place(0, 0)
+            val v = visible().coerceIn(0f, 1f)
+            val slot = HudDeckTransition.slotHeight(v, dh, fh)
+            // The deck rises from below as it appears; the footer sinks the other way in the same space. A bar that is
+            // fully hidden is not placed at all, so it neither draws nor catches touches over the other.
+            if (d != null && v > 0f) d.placeRelativeWithLayer(0, c.maxHeight - slot + ((1f - v) * dh).roundToInt()) { alpha = visible().coerceIn(0f, 1f) }
+            if (f != null && v < 1f) f.placeRelativeWithLayer(0, c.maxHeight - slot + (v * fh).roundToInt()) { alpha = 1f - visible().coerceIn(0f, 1f) }
         }
     }
+}
+
+/** A slot child: when it is not [shown] it is hidden from accessibility services (and tests) as well as not placed. */
+@Composable
+private fun SlotBox(id: String, shown: State<Boolean>, content: @Composable () -> Unit) {
+    Box(Modifier.layoutId(id).then(if (shown.value) Modifier else Modifier.clearAndSetSemantics {})) { content() }
 }
 
 /**
@@ -425,35 +466,60 @@ fun HudPaneScaffold(
     }
     val hidden by rememberUpdatedState(deckHiddenOnPage)
     val visible: () -> Float = { HudDeckTransition.visible(pager.currentPage + pager.currentPageOffsetFraction, hidden) }
-    val pages: @Composable ColumnScope.() -> Unit = {
+    val insets = remember { SlotInsets() }
+    // Per page: does it overlap the viewport (a state read by the page's animations in effects and draws, never in composition).
+    val onScreen = remember(pager, items.size) {
+        List(items.size) { page -> derivedStateOf { abs(pager.currentPage + pager.currentPageOffsetFraction - page) < 1f } }
+    }
+    val pages: @Composable (Modifier) -> Unit = { m ->
         HorizontalPager(
-            state = pager, modifier = Modifier.fillMaxWidth().weight(1f), userScrollEnabled = swipeEnabled, key = { it },
+            state = pager, modifier = m, userScrollEnabled = swipeEnabled, key = { it },
             // Every pane stays composed and laid out, off screen too, so opening a pane shows it as it was instead of
-            // composing and measuring its whole list again. Hidden panes are paused (see [LocalPaneActive]).
+            // composing and measuring its whole list again. Panes off screen are paused (see [LocalPaneActive]).
             beyondViewportPageCount = (items.size - 1).coerceAtLeast(0),
         ) { page ->
-            val active = page == pager.settledPage || page == pager.targetPage || page == pager.currentPage
-            // A pane kept composed off screen is neither drawn nor reachable: hidden from accessibility services and tests.
-            Box(if (active) Modifier else Modifier.clearAndSetSemantics {}) {
-                CompositionLocalProvider(LocalPane provides true, LocalPaneActive provides active) { content(page) }
-            }
+            val active = onScreen[page]
+            PaneHost(page, active, insets, hidden = { hidden }) { content(page) }
         }
-        DeckSlot(
-            visible = visible,
+    }
+    val slotted: @Composable (Modifier) -> Unit = { m ->
+        PagerWithSlot(
+            visible = visible, insets = insets,
             deck = deckBar?.let { s -> { HudDeckBar(s, onDeckOpen) } },
-            footer = footer,
+            footer = footer, modifier = m, pager = pages,
         )
     }
     if (LocalLandscape.current) {
         // Sideways: the strip becomes a rail on the left, so the pages and the deck bar get the full height.
         Row(modifier.fillMaxSize()) {
             HudCommandRail(items, selected, onSelect)
-            Column(Modifier.weight(1f).fillMaxHeight()) { pages() }
+            slotted(Modifier.weight(1f).fillMaxHeight())
         }
     } else {
         Column(modifier.fillMaxSize()) {
             HudCommandStrip(items, selected, onSelect)
-            pages()
+            slotted(Modifier.fillMaxWidth().weight(1f))
         }
+    }
+}
+
+/**
+ * One pager page. It is laid out at its settled height (the pager's, less the bottom slot this page leaves: see
+ * [SlotInsets]), so the slot sliding over the pager's edge during a swipe never remeasures it. A pane off screen is
+ * hidden from accessibility services and tests, and told it is inactive through [LocalPaneActive].
+ */
+@Composable
+private fun PaneHost(page: Int, active: State<Boolean>, insets: SlotInsets, hidden: () -> Int?, content: @Composable () -> Unit) {
+    Box(
+        Modifier
+            .layout { m, c ->
+                val bottom = if (hidden() == page) insets.footerPx else insets.deckPx
+                val h = if (c.hasBoundedHeight) (c.maxHeight - bottom).coerceAtLeast(0) else c.maxHeight
+                val p = m.measure(if (c.hasBoundedHeight) c.copy(minHeight = h, maxHeight = h) else c)
+                layout(p.width, if (c.hasBoundedHeight) c.maxHeight else p.height) { p.place(0, 0) }
+            }
+            .then(if (active.value) Modifier else Modifier.clearAndSetSemantics {}),
+    ) {
+        CompositionLocalProvider(LocalPane provides true, LocalPaneActive provides active) { content() }
     }
 }

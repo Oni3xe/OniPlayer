@@ -179,7 +179,7 @@ fun NowPlayingScreen(p: PlayerUi, a: OniActions, ui: AppUi = AppUi(), lib: Libra
                 }
                 // Nothing below reads the feed or the clock while composing: the visualizers read them in their draw
                 // lambdas ([VizFrame]), so a feed frame or clock tick redraws the visualizer and recomposes nothing.
-                val clock = rememberSpectrumClock(running = mode == SpectrumMode.Simulated && LocalPaneActive.current, pinnedMs = extras.frameMs)
+                val clock = rememberSpectrumClock(running = mode == SpectrumMode.Simulated, pinnedMs = extras.frameMs, paneActive = LocalPaneActive.current)
                 val vis = extras.visual
                 val frame = remember(vis.levelsNow, vis.levels, clock) { VizFrame(liveNow = { vis.latest() }, clockNow = { clock.longValue }) }
                 val style = vis.style
@@ -216,8 +216,8 @@ fun NowPlayingScreen(p: PlayerUi, a: OniActions, ui: AppUi = AppUi(), lib: Libra
                             )
                             VizStyle.Glow -> EdgeGlow(
                                 frame, mode, topDp.value, art.value,
-                                running = mode == SpectrumMode.Live && LocalPaneActive.current, pinnedMs = extras.frameMs,
-                                description = label, modifier = fanMod,
+                                running = mode == SpectrumMode.Live, pinnedMs = extras.frameMs,
+                                description = label, modifier = fanMod, paneActive = LocalPaneActive.current,
                             )
                             VizStyle.WaveOutline, VizStyle.WaveBars -> WaveVisual(
                                 frame, mode, topDp.value, art.value, style == VizStyle.WaveOutline, fanMod,

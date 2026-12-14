@@ -24,6 +24,8 @@ android {
         // builds must trust that key or theme/wallpaper sync fails closed. Set false once the launcher has a pinned release key.
         buildConfigField("boolean", "TRUST_BOX_SIGNED_LAUNCHER", "true")
         applicationId = "com.oni3xe.oniplayer"
+        // Debug and profile builds log slow UI frames and playback stalls (adb logcat -s OniUI OniPlay); release does not.
+        buildConfigField("boolean", "FRAME_LOG", "false")
         minSdk = 26
         targetSdk = 37
         versionCode = 3
@@ -62,10 +64,26 @@ android {
         // key), so it gets its own id and label and both can live side by side (own data, own permissions).
         debug {
             applicationIdSuffix = ".debug"
+            buildConfigField("boolean", "FRAME_LOG", "true")
         }
         release {
             signingConfigs.findByName("release")?.let { signingConfig = it }
             isMinifyEnabled = false
+        }
+        // Release speed without the release key, for judging performance: the release build's code (R8 shrunk and
+        // optimized, not debuggable) signed with the DEBUG key, installed next to the other two builds (own id,
+        // label and data). The real release key is never used here: the signing config is set explicitly below, so
+        // nothing is inherited from release. Frame logging stays on (adb logcat -s OniUI OniPlay).
+        create("profile") {
+            initWith(getByName("release"))
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = false
+            applicationIdSuffix = ".profile"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            buildConfigField("boolean", "FRAME_LOG", "true")
         }
     }
 }
