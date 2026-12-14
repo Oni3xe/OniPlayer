@@ -41,6 +41,25 @@ object ArtCache {
     }
     private val missing = java.util.Collections.synchronizedSet(HashSet<String>())
 
+    // One ImageBitmap per cached bitmap: a row that comes back on screen reuses it instead of wrapping the bitmap again.
+    private val images = HashMap<Bitmap, ImageBitmap>()
+
+    @Synchronized
+    private fun image(bmp: Bitmap): ImageBitmap = images.getOrPut(bmp) { bmp.asImageBitmap() }
+
+    @Synchronized
+    private fun forgetImages() {
+        val live = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Bitmap, Boolean>())
+        live.addAll(cache.snapshot().values)
+        images.keys.retainAll(live)
+    }
+
+    /** The shared image for a bitmap returned by [load]. */
+    fun wrap(bmp: Bitmap): ImageBitmap = image(bmp)
+
+    /** True when [uri] was read before and has no embedded picture: the placeholder is final, no thread hop needed. */
+    fun isMissing(uri: String): Boolean = uri in missing
+
     /** Bumped on every [invalidate] so on-screen art reloads. */
     val generation = androidx.compose.runtime.mutableIntStateOf(0)
 
@@ -49,6 +68,7 @@ object ArtCache {
         generation.intValue++
         missing.remove(uri)
         cache.snapshot().keys.filter { it.startsWith("$uri@") }.forEach { cache.remove(it) }
+        forgetImages()
     }
 
     /**
@@ -64,6 +84,9 @@ object ArtCache {
 
     /** The cached bitmap for [uri] at [maxPx], or null: lets a row draw its art on the first frame instead of after a thread hop. */
     fun peek(uri: String, maxPx: Int): Bitmap? = cache.get("$uri@$maxPx")
+
+    /** The cached art for [uri] at [maxPx] as an image, or null. */
+    fun peekImage(uri: String, maxPx: Int): ImageBitmap? = peek(uri, maxPx)?.let { image(it) }
 
     fun load(context: Context, uri: String, maxPx: Int): Bitmap? {
         val key = "$uri@$maxPx"
@@ -97,15 +120,21 @@ object ArtCache {
 fun AlbumArt(uri: String?, modifier: Modifier = Modifier, maxPx: Int = 256, square: Boolean = false) {
     val context = LocalContext.current
     val gen = ArtCache.generation.intValue
-    val cached = remember(uri, maxPx, gen) { uri?.let { ArtCache.peek(it, maxPx)?.asImageBitmap() } }
-    val art by produceState(cached, uri, maxPx, gen) {
-        value = if (uri == null) null else cached ?: withContext(ArtCache.dispatcherFor(maxPx)) {
-            runCatching { ArtCache.load(context, uri, maxPx)?.asImageBitmap() }.getOrNull()
+    val cached = remember(uri, maxPx, gen) { uri?.let { ArtCache.peekImage(it, maxPx) } }
+    // Cached art (or a track already known to have none) is final on the first frame: no loader coroutine and no
+    // second composition when the row comes back on screen, as every row does when its tab is reopened.
+    val settled = uri == null || cached != null || remember(uri, gen) { uri != null && ArtCache.isMissing(uri) }
+    val loaded = if (settled) null else {
+        val art by produceState<ImageBitmap?>(null, uri, maxPx, gen) {
+            value = withContext(ArtCache.dispatcherFor(maxPx)) {
+                runCatching { ArtCache.load(context, uri!!, maxPx)?.let { ArtCache.wrap(it) } }.getOrNull()
+            }
         }
+        art
     }
     val t = CybrTheme.tokens
     val shape = t.shapes.chamfer
-    val image = art
+    val image = cached ?: loaded
     if (image != null) {
         Image(image, contentDescription = "Album art", contentScale = ContentScale.Crop, modifier = if (square) modifier else modifier.clip(shape))
     } else if (square) {

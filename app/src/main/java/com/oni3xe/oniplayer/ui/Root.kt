@@ -204,9 +204,14 @@ fun OniContent(
     themeState: ChromekitThemeState? = null,
     extras: OniExtras = OniExtras(),
 ) {
+    // The Playlists rows are built once per data change here, above the pager: the Lists page is disposed whenever the
+    // user leaves it, and used to rebuild every list (and sort the smart lists) on the main thread on each open.
+    val lists = remember(playlists, lib, extras.stats) { listSummaries(playlists, lib, extras) }
     // System Back is always handled here: the app never closes without the exit prompt (see [afterBack]).
     val favs = remember(extras.stats) { extras.stats.filterValues { it.favourite }.keys }
-    CompositionLocalProvider(LocalFavourites provides favs, LocalArtFxFrame provides extras.frameMs) {
+    // Scroll positions live here, above the pager, so they survive leaving and reopening a pane or a Library tab.
+    val scrolls = remember { ListScrollStates() }
+    CompositionLocalProvider(LocalFavourites provides favs, LocalArtFxFrame provides extras.frameMs, LocalListScrolls provides scrolls) {
     BackHandler(enabled = true) { a.back() }
     // Each screen is a Page: header, tabs (main pages), body, mini player (browse-type pages), dock.
     val mini: @Composable () -> Unit = { if (ui.screen.showsMini && player.hasItem) MiniPlayer(player, a, ui.playContext) }
@@ -217,12 +222,12 @@ fun OniContent(
           Box(Modifier.fillMaxSize().hudBackdrop(overlay.open || ui.dialog != null || (ui.export != null && ui.screen is Screen.PlaylistScreen))) {
             val pane = Nav.paneOf(ui.screen)
             if (pane != null) {
-                PaneHost(pane, ui, lib, playlists, player, eq, hasRoot, a, themeState, extras)
+                PaneHost(pane, ui, lib, playlists, player, eq, hasRoot, a, themeState, extras, lists)
             } else when (val s = ui.screen) {
                 is Screen.ArtistScreen -> ArtistDetail(s.name, lib, a)
                 is Screen.AlbumScreen -> AlbumDetail(s.key, lib, a)
                 Screen.Search -> SearchScreen(ui.query, lib, a)
-                is Screen.PlaylistScreen -> PlaylistDetail(s.id, playlists, lib, a, ui, extras)
+                is Screen.PlaylistScreen -> PlaylistDetail(s.id, playlists, lib, a, ui, extras, lists)
                 is Screen.CropCover -> CropCoverScreen(s.playlistId, s.uri, a)
                 Screen.CreateName -> CreateNameScreen(ui, lib, player, a)
                 Screen.CreateTracks -> CreateTracksScreen(ui, lib, a)

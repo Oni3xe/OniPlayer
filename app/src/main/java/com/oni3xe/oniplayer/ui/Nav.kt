@@ -115,6 +115,7 @@ fun PaneHost(
     a: OniActions,
     themeState: ChromekitThemeState?,
     extras: OniExtras,
+    lists: List<ListSummary>? = null,
 ) {
     val items = remember { Pane.entries.map { HudStripItem(it.label, it.number, it.segment) } }
     val position = LocalPlaybackPosition.current
@@ -131,7 +132,7 @@ fun PaneHost(
         val screen = if (p == pane) ui.screen else Nav.root(p)
         when (screen) {
             Screen.Settings -> SettingsScreen(ui, lib, a, themeState)
-            Screen.Playlists -> PlaylistsScreen(playlists, a, ui, lib, extras, player)
+            Screen.Playlists -> PlaylistsScreen(playlists, a, ui, lib, extras, player, lists)
             Screen.NowPlaying -> NowPlayingScreen(player, a, ui, lib, extras)
             Screen.Queue -> QueueScreen(player, a)
             Screen.Eq -> EqScreen(eq, a)

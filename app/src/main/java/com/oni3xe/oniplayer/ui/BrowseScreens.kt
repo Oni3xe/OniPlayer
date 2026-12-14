@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -42,8 +43,9 @@ class ListEntry(val key: Any, val content: @Composable () -> Unit)
 
 /** A scrolling separator list of [entries] (layout v2: no boxes, full-width thin lines). */
 @Composable
-fun EntryList(entries: List<ListEntry>, modifier: Modifier = Modifier) {
-    HudList(entries, modifier.fillMaxSize(), key = { it.key }, scrollbar = true) { it.content() }
+fun EntryList(entries: List<ListEntry>, modifier: Modifier = Modifier, scrollKey: String? = null) {
+    val state = if (scrollKey != null) keptListState(scrollKey) else rememberLazyListState()
+    HudList(entries, modifier.fillMaxSize(), key = { it.key }, state = state, scrollbar = true) { it.content() }
 }
 
 fun trackEntries(list: List<Track>, a: OniActions, numbered: Boolean = false, keyPrefix: String = ""): List<ListEntry> =
@@ -87,7 +89,7 @@ fun BrowseScreen(ui: AppUi, lib: Library, hasRoot: Boolean, a: OniActions) {
             !hasRoot -> FirstRun(a)
             lib.tracks.isEmpty() -> HudEmptyState(if (ui.scanning) "SCANNING" else "NO AUDIO FOUND  //  SETTINGS > RESCAN", Modifier.fillMaxSize())
             else -> when (ui.tab) {
-                Tab.Artists -> HudList(lib.artists, Modifier.fillMaxSize(), key = { it.name }, scrollbar = true) { artist ->
+                Tab.Artists -> HudList(lib.artists, Modifier.fillMaxSize(), key = { it.name }, state = keptListState("artists"), scrollbar = true) { artist ->
                     OniRow(
                         artist.name,
                         "${artist.albums.size} ALB  /  ${artist.tracks.size} TRK",
@@ -95,8 +97,8 @@ fun BrowseScreen(ui: AppUi, lib: Library, hasRoot: Boolean, a: OniActions) {
                         showArt = true,
                     ) { a.open(Screen.ArtistScreen(artist.name)) }
                 }
-                Tab.Albums -> HudList(lib.albums, Modifier.fillMaxSize(), key = { it.key }, scrollbar = true) { album -> AlbumRow(album) { a.open(Screen.AlbumScreen(album.key)) } }
-                Tab.Songs -> EntryList(remember(lib) { trackEntries(lib.songs, a) })
+                Tab.Albums -> HudList(lib.albums, Modifier.fillMaxSize(), key = { it.key }, state = keptListState("albums"), scrollbar = true) { album -> AlbumRow(album) { a.open(Screen.AlbumScreen(album.key)) } }
+                Tab.Songs -> EntryList(remember(lib, a) { trackEntries(lib.songs, a) }, scrollKey = "songs")
                 Tab.Folders -> FolderPane(ui.folderPath, lib, a)
             }
         }
@@ -140,7 +142,7 @@ private fun FolderPane(path: String, lib: Library, a: OniActions) {
                 ListEntry("d:$name") { OniRow("$name/", "FOLDER", meta = ">") { a.openFolder(if (path.isEmpty()) name else "$path/$name") } }
             } + trackEntries(view.tracks, a, keyPrefix = "f:")
         }
-        EntryList(entries)
+        EntryList(entries, scrollKey = "folder:$path")
     }
 }
 

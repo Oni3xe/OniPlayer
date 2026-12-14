@@ -43,7 +43,7 @@ fun Modifier.artFx(pinnedMs: Long?): Modifier {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val state by lifecycle.currentStateFlow.collectAsStateWithLifecycle()
     val visible = state.isAtLeast(Lifecycle.State.STARTED)
-    val motion = ArtFx.motionAllowed(scale, reduce, visible) && pinnedMs == null
+    val motion = ArtFx.motionAllowed(scale, reduce, visible) && pinnedMs == null && LocalPaneActive.current
     // Milliseconds on the glitch schedule, and the glitch running now (null between glitches).
     val clock = remember { mutableLongStateOf(pinnedMs ?: 0L) }
     val active = remember { mutableStateOf(pinnedMs?.let { ArtFx.glitchAt(it) }) }

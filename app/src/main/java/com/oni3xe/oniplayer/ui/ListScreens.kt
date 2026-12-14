@@ -120,6 +120,27 @@ fun visibleLists(all: List<ListSummary>, filter: ListFilter, sort: ListSort): Li
     } else f.sortedWith(order)
 }
 
+/** Decoded playlist cover images, keyed by path, with the file stamp they were decoded from. */
+object CoverCache {
+    private class Entry(val stamp: Long, val size: Long, val image: ImageBitmap)
+    private val cache = object : android.util.LruCache<String, Entry>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Entry) = value.image.width * value.image.height * 4
+    }
+
+    /** The cached cover for [path], or null. Memory only: no file access, safe on the main thread. */
+    fun peek(path: String): ImageBitmap? = cache.get(path)?.image
+
+    /** IO thread: the cover at [file], decoded again only when the file's stamp or size changed. */
+    fun load(file: File): ImageBitmap? {
+        val stamp = file.lastModified()
+        val size = file.length()
+        cache.get(file.path)?.let { if (it.stamp == stamp && it.size == size) return it.image }
+        val img = runCatching { BitmapFactory.decodeFile(file.path)?.asImageBitmap() }.getOrNull()
+        if (img == null) cache.remove(file.path) else cache.put(file.path, Entry(stamp, size, img))
+        return img
+    }
+}
+
 /** 2x2 mosaic of the first four distinct albums, the glitch cover, or the picked image. */
 @Composable
 fun PlaylistCover(list: ListSummary, modifier: Modifier, coverDir: String? = null) {
@@ -129,9 +150,11 @@ fun PlaylistCover(list: ListSummary, modifier: Modifier, coverDir: String? = nul
         list.cover == Playlist.COVER_GLITCH -> GlitchCover(list.name.hashCode(), modifier.clip(shape))
         list.cover == Playlist.COVER_IMAGE && coverDir != null -> {
             val file = if (list.coverPath.isNotEmpty()) File(list.coverPath) else File(coverDir, list.id.toString())
-            val stamp = file.lastModified()
-            val img by produceState<ImageBitmap?>(null, file.path, stamp) {
-                value = withContext(Dispatchers.IO) { runCatching { BitmapFactory.decodeFile(file.path)?.asImageBitmap() }.getOrNull() }
+            // A decoded cover is kept in memory and drawn on the first frame; the file is only checked (and decoded
+            // again if it changed) off the main thread, so reopening Lists never starts from the mosaic.
+            val cached = remember(file.path) { CoverCache.peek(file.path) }
+            val img by produceState(cached, file.path) {
+                value = withContext(Dispatchers.IO) { CoverCache.load(file) } ?: cached
             }
             val i = img
             if (i != null) Image(i, contentDescription = "Playlist cover", contentScale = ContentScale.Crop, modifier = modifier.clip(shape)) else Mosaic(list.tracks, modifier)
@@ -184,9 +207,9 @@ fun GlitchCover(seed: Int, modifier: Modifier) {
 
 /** Playlists page (design 03): create / import, filters, sort, mosaic rows, smart lists in gold. */
 @Composable
-fun PlaylistsScreen(playlists: List<PlaylistView>, a: OniActions, ui: AppUi = AppUi(), lib: Library = Library(emptyList()), extras: OniExtras = OniExtras(), player: PlayerUi = PlayerUi()) {
+fun PlaylistsScreen(playlists: List<PlaylistView>, a: OniActions, ui: AppUi = AppUi(), lib: Library = Library(emptyList()), extras: OniExtras = OniExtras(), player: PlayerUi = PlayerUi(), cached: List<ListSummary>? = null) {
     val t = CybrTheme.tokens
-    val all = remember(playlists, lib, extras.stats) { listSummaries(playlists, lib, extras) }
+    val all = cached ?: remember(playlists, lib, extras.stats) { listSummaries(playlists, lib, extras) }
     val shown = remember(all, ui.listFilter, ui.listSort) { visibleLists(all, ui.listFilter, ui.listSort) }
     Page(
         "Playlists",
@@ -225,7 +248,7 @@ fun PlaylistsScreen(playlists: List<PlaylistView>, a: OniActions, ui: AppUi = Ap
                 )
             }
         if (shown.isEmpty()) HudEmptyState(if (ui.listFilter == ListFilter.Pinned) "NOTHING PINNED  //  LONG-PRESS A LIST" else "NO PLAYLISTS", Modifier.fillMaxSize())
-        else EntryList(rows, Modifier.padding(top = t.spacing.m))
+        else EntryList(rows, Modifier.padding(top = t.spacing.m), scrollKey = "lists")
     }
 }
 
@@ -254,9 +277,9 @@ private fun ListRowItem(l: ListSummary, a: OniActions, ui: AppUi, extras: OniExt
 
 /** Playlist detail (backdrop of design 05): header, play / shuffle, + add / edit / export, the tracks. */
 @Composable
-fun PlaylistDetail(id: Long, playlists: List<PlaylistView>, lib: Library, a: OniActions, ui: AppUi = AppUi(), extras: OniExtras = OniExtras()) {
+fun PlaylistDetail(id: Long, playlists: List<PlaylistView>, lib: Library, a: OniActions, ui: AppUi = AppUi(), extras: OniExtras = OniExtras(), cached: List<ListSummary>? = null) {
     val t = CybrTheme.tokens
-    val all = remember(playlists, lib, extras.stats) { listSummaries(playlists, lib, extras) }
+    val all = cached ?: remember(playlists, lib, extras.stats) { listSummaries(playlists, lib, extras) }
     val l = all.firstOrNull { it.id == id }
     val view = playlists.firstOrNull { it.playlist.id == id }
     var editing by remember(id) { mutableStateOf(ui.editPlaylistId == id) }

@@ -179,7 +179,7 @@ fun NowPlayingScreen(p: PlayerUi, a: OniActions, ui: AppUi = AppUi(), lib: Libra
                 }
                 // Nothing below reads the feed or the clock while composing: the visualizers read them in their draw
                 // lambdas ([VizFrame]), so a feed frame or clock tick redraws the visualizer and recomposes nothing.
-                val clock = rememberSpectrumClock(running = mode == SpectrumMode.Simulated, pinnedMs = extras.frameMs)
+                val clock = rememberSpectrumClock(running = mode == SpectrumMode.Simulated && LocalPaneActive.current, pinnedMs = extras.frameMs)
                 val vis = extras.visual
                 val frame = remember(vis.levelsNow, vis.levels, clock) { VizFrame(liveNow = { vis.latest() }, clockNow = { clock.longValue }) }
                 val style = vis.style
@@ -216,7 +216,7 @@ fun NowPlayingScreen(p: PlayerUi, a: OniActions, ui: AppUi = AppUi(), lib: Libra
                             )
                             VizStyle.Glow -> EdgeGlow(
                                 frame, mode, topDp.value, art.value,
-                                running = mode == SpectrumMode.Live, pinnedMs = extras.frameMs,
+                                running = mode == SpectrumMode.Live && LocalPaneActive.current, pinnedMs = extras.frameMs,
                                 description = label, modifier = fanMod,
                             )
                             VizStyle.WaveOutline, VizStyle.WaveBars -> WaveVisual(
@@ -473,7 +473,7 @@ fun QueueScreen(p: PlayerUi, a: OniActions) {
             val seen = HashMap<String, Int>()
             p.queue.map { e -> val n = seen.merge(e.uri, 1, Int::plus) ?: 1; "${e.uri}#$n" }
         }
-        HudList(p.queue.indices.toList(), Modifier.fillMaxSize(), key = { keys[it] }, scrollbar = true) { i ->
+        HudList(p.queue.indices.toList(), Modifier.fillMaxSize(), key = { keys[it] }, state = keptListState("queue"), scrollbar = true) { i ->
             val e = p.queue[i]
             val drag = remember { DragState() }
             OniRow(

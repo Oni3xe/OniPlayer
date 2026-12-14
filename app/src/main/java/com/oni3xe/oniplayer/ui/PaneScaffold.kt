@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,6 +66,12 @@ import kotlin.math.roundToInt
  * about this app (no pane names, no music): the app passes items, the route and a state for the
  * deck bar. They are written to move into ChromeKit as HudCommandStrip / HudDeckBar / HudPaneScaffold.
  */
+
+/**
+ * False inside a pane the pager keeps composed while it is off screen: animations there stop, so a hidden Now
+ * Playing page does not keep ticking its visualizer clock or art glitch.
+ */
+val LocalPaneActive = staticCompositionLocalOf { true }
 
 /** True inside a [HudPaneScaffold] page: [Page] drops its header and dock (the strip and the deck bar replace them). */
 val LocalPane = staticCompositionLocalOf { false }
@@ -419,8 +426,17 @@ fun HudPaneScaffold(
     val hidden by rememberUpdatedState(deckHiddenOnPage)
     val visible: () -> Float = { HudDeckTransition.visible(pager.currentPage + pager.currentPageOffsetFraction, hidden) }
     val pages: @Composable ColumnScope.() -> Unit = {
-        HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth().weight(1f), userScrollEnabled = swipeEnabled, key = { it }) { page ->
-            CompositionLocalProvider(LocalPane provides true) { content(page) }
+        HorizontalPager(
+            state = pager, modifier = Modifier.fillMaxWidth().weight(1f), userScrollEnabled = swipeEnabled, key = { it },
+            // Every pane stays composed and laid out, off screen too, so opening a pane shows it as it was instead of
+            // composing and measuring its whole list again. Hidden panes are paused (see [LocalPaneActive]).
+            beyondViewportPageCount = (items.size - 1).coerceAtLeast(0),
+        ) { page ->
+            val active = page == pager.settledPage || page == pager.targetPage || page == pager.currentPage
+            // A pane kept composed off screen is neither drawn nor reachable: hidden from accessibility services and tests.
+            Box(if (active) Modifier else Modifier.clearAndSetSemantics {}) {
+                CompositionLocalProvider(LocalPane provides true, LocalPaneActive provides active) { content(page) }
+            }
         }
         DeckSlot(
             visible = visible,
