@@ -25,7 +25,7 @@ OniPlayer is part of the **Oni suite**, a set of Android apps built on [ChromeKi
 
 ## Install
 
-Get the APK from the [GitHub releases](https://github.com/Oni3xe/OniPlayer/releases) page. F-Droid and Play Store releases are planned.
+Download the latest APK from the [GitHub releases page](https://github.com/Oni3xe/OniPlayer/releases/latest). F-Droid and Play Store releases are planned.
 
 Runs on Android 8.0+ (minSdk 26).
 
