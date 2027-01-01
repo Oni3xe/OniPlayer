@@ -20,7 +20,7 @@ class DbMigrationTest {
     @Test fun v2LibraryGetsIdsAndKeepsEverything() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         v2File(ctx, "mig-v2.db", 3)
-        val db = Room.databaseBuilder(ctx, OniDb::class.java, "mig-v2.db").allowMainThreadQueries().addMigrations(com.oni3xe.oniplayer.data.MIGRATION_2_3, com.oni3xe.oniplayer.data.MIGRATION_3_4).build()
+        val db = Room.databaseBuilder(ctx, OniDb::class.java, "mig-v2.db").allowMainThreadQueries().addMigrations(com.oni3xe.oniplayer.data.MIGRATION_2_3, com.oni3xe.oniplayer.data.MIGRATION_3_4, com.oni3xe.oniplayer.data.MIGRATION_4_5).build()
         try {
             val tracks = runBlocking { db.tracks().all() }
             assertEquals(3, tracks.size)
@@ -37,13 +37,13 @@ class DbMigrationTest {
     @Test fun noRowEndsUpWithNullInANonNullColumn() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         v2File(ctx, "mig-big.db", 2_500)
-        val db = Room.databaseBuilder(ctx, OniDb::class.java, "mig-big.db").allowMainThreadQueries().addMigrations(com.oni3xe.oniplayer.data.MIGRATION_2_3, com.oni3xe.oniplayer.data.MIGRATION_3_4).build()
+        val db = Room.databaseBuilder(ctx, OniDb::class.java, "mig-big.db").allowMainThreadQueries().addMigrations(com.oni3xe.oniplayer.data.MIGRATION_2_3, com.oni3xe.oniplayer.data.MIGRATION_3_4, com.oni3xe.oniplayer.data.MIGRATION_4_5).build()
         try {
             assertEquals(2_500, runBlocking { db.tracks().all() }.size)
             val sql = db.openHelper.writableDatabase
             val notNull = ArrayList<String>()
             sql.query("PRAGMA table_info(tracks)").use { c -> while (c.moveToNext()) if (c.getInt(3) == 1) notNull += c.getString(1) }
-            assertTrue(notNull.containsAll(listOf("uri", "trackId", "chunkHash", "title", "folder", "size")))
+            assertTrue(notNull.containsAll(listOf("uri", "trackId", "chunkHash", "title", "folder", "size", "genre", "year", "composer")))
             val where = notNull.joinToString(" OR ") { it + " IS NULL" }
             sql.query("SELECT COUNT(*) FROM tracks WHERE " + where + " OR trackId = ''").use { c -> c.moveToFirst(); assertEquals(0, c.getInt(0)) }
             sql.query("SELECT COUNT(DISTINCT trackId) FROM tracks").use { c -> c.moveToFirst(); assertEquals(2_500, c.getInt(0)) }

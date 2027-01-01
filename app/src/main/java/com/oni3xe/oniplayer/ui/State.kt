@@ -226,6 +226,7 @@ interface OniActions {
     fun movePlaylistItem(playlistId: Long, from: Int, to: Int) {}
     fun removePlaylistItem(playlistId: Long, itemId: Long) {}
     fun eqEnabled(on: Boolean) {}
+    fun replayGainEnabled(on: Boolean) {}
     fun eqPreset(index: Int) {}
     fun eqBand(band: Int, level: Int) {}
     fun eqCurveBand(band: Int, db: Float) {}

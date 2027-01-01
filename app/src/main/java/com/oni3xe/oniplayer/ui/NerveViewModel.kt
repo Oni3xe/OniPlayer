@@ -299,6 +299,7 @@ class OniViewModel(app: Application) : AndroidViewModel(app), OniActions {
     }
 
     override fun eqEnabled(on: Boolean) = EqEngine.setEnabled(on)
+    override fun replayGainEnabled(on: Boolean) = EqEngine.setReplayGainEnabled(on)
     override fun eqPreset(index: Int) = EqEngine.usePreset(index)
     override fun eqBand(band: Int, level: Int) = EqEngine.setBand(band, level)
     override fun eqCurveBand(band: Int, db: Float) = EqEngine.setCurveBand(band, db)

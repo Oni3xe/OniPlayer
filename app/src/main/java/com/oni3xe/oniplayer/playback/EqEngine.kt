@@ -2,12 +2,8 @@ package com.oni3xe.oniplayer.playback
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.media.audiofx.DynamicsProcessing
-import android.media.audiofx.Equalizer
-import android.os.Build
 import com.oni3xe.oniplayer.data.CustomEq
 import com.oni3xe.oniplayer.data.EqBackend
-import com.oni3xe.oniplayer.data.EqBackendChoice
 import com.oni3xe.oniplayer.data.EqCurve
 import com.oni3xe.oniplayer.data.EqSettings
 import com.oni3xe.oniplayer.data.EqStore
@@ -36,23 +32,32 @@ data class EqUi(
     /** The curve differs from the selected preset / custom EQ. */
     val modified: Boolean = false,
     val backend: EqBackend = EqBackend.Unavailable,
+    /** Automatic headroom pre-gain applied before EQ (<= 0 dB). */
+    val headroomDb: Float = 0f,
+    /** Optional peak-protected ReplayGain toggle (off by default). */
+    val replayGainEnabled: Boolean = false,
+    /** Active ReplayGain dB on the current track (after peak protection). */
+    val replayGainActiveDb: Float = 0f,
+    /** True when the audio path is bit-transparently bypassed. */
+    val bypassed: Boolean = true,
 )
 
 /**
- * Equalizer on the player's audio session (same process as the UI).
+ * In-process 32-bit float equalizer & ReplayGain engine wired into Media3's DefaultAudioSink.
  *
- * The 10-band curve drives android.media.audiofx.DynamicsProcessing (API 28+, pre-EQ bands at 31 Hz .. 16 kHz).
- * When that is unavailable or fails, the curve is mapped onto the legacy Equalizer bands; if that fails too the
- * screen shows a disabled state. Off = effect disabled (bypassed). Every change is persisted and re-applied when the
- * session id changes or the service restarts.
+ * Replaces Android's system DynamicsProcessing / Equalizer audiofx (which boosted bands with
+ * 0 dB headroom and no limiter, causing peaks to clip on +4 dB bass/mid boosts).
+ * Every band change is persisted and applied lock-free to [processor].
  */
 object EqEngine {
-    private var dp: DynamicsProcessing? = null
-    private var eq: Equalizer? = null
+    val processor = FloatEqAudioProcessor()
+
     private var store: EqStore? = null
     private var prefs: SharedPreferences? = null
     private var settings = EqSettings()
     private var curveState = CurveState()
+    private var replayGainEnabled = false
+    private var trackReplayGain: ReplayGainInfo? = null
     private val _state = MutableStateFlow<EqUi?>(null)
     val state: StateFlow<EqUi?> = _state
 
@@ -65,49 +70,45 @@ object EqEngine {
 
     @Synchronized
     fun attach(context: Context, sessionId: Int) {
-        release()
         val p = Prefs(context).raw.also { prefs = it }
         val s = store ?: EqStore(p).also { store = it }
         settings = s.load()
         curveState = loadCurve(p)
-        if (sessionId == 0) return
-        if (Build.VERSION.SDK_INT >= 28) dp = runCatching { openDynamics(sessionId) }.getOrNull()
-        if (dp == null) eq = runCatching { Equalizer(0, sessionId) }.getOrNull()
+        replayGainEnabled = p.getBoolean(KEY_REPLAY_GAIN, false)
         apply()
-        if (_state.value == null) publishUnavailable()
     }
 
     @Synchronized
     fun release() {
-        dp?.runCatching { release() }
-        dp = null
-        eq?.runCatching { release() }
-        eq = null
+        trackReplayGain = null
+        processor.updateConfig(EqCurve.flat(), eqEnabled = false, replayGainDb = 0f, replayGainPeak = null, replayGainEnabled = false)
         _state.value = null
-    }
-
-    @androidx.annotation.RequiresApi(28)
-    private fun openDynamics(sessionId: Int): DynamicsProcessing {
-        val cfg = DynamicsProcessing.Config.Builder(DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2, true, EqCurve.BANDS, false, 0, false, 0, false).build()
-        val d = DynamicsProcessing(0, sessionId, cfg)
-        // Touch the effect so a device that cannot create it fails here, not later.
-        d.getPreEqBandByChannelIndex(0, 0)
-        return d
     }
 
     fun setEnabled(on: Boolean) = update(settings.copy(enabled = on))
 
-    /** Legacy preset index (device presets or [EqSettings.CUSTOM]). */
-    fun usePreset(index: Int) = update(settings.copy(preset = index))
-
-    /** Legacy band slider: edits the device band directly (switches to the custom legacy preset). */
-    fun setBand(band: Int, level: Int) {
-        val e = eq ?: return
-        val base = if (settings.custom.size == e.numberOfBands.toInt()) settings.custom else levels(e)
-        update(settings.copy(preset = EqSettings.CUSTOM, custom = base.toMutableList().also { it[band] = level }))
+    @Synchronized
+    fun setReplayGainEnabled(on: Boolean) {
+        replayGainEnabled = on
+        prefs?.edit()?.putBoolean(KEY_REPLAY_GAIN, on)?.apply()
+        apply()
     }
 
-    /** Curve: one band moved by the graph. The legacy sliders are left alone. */
+    @Synchronized
+    fun setTrackReplayGain(info: ReplayGainInfo?) {
+        trackReplayGain = info
+        apply()
+    }
+
+    /** Legacy preset index (kept for API compatibility). */
+    fun usePreset(index: Int) = update(settings.copy(preset = index))
+
+    /** Legacy band slider (mapped directly onto the 10-band curve when in range). */
+    fun setBand(band: Int, level: Int) {
+        if (band in 0 until EqCurve.BANDS) setCurveBand(band, EqCurve.mbToDb(level))
+    }
+
+    /** Curve: one band moved by the graph. */
     @Synchronized
     fun setCurveBand(band: Int, db: Float) {
         if (band !in 0 until EqCurve.BANDS) return
@@ -181,12 +182,6 @@ object EqEngine {
         apply()
     }
 
-    private fun backend(): EqBackend = EqBackendChoice.choose(Build.VERSION.SDK_INT, dp != null, eq != null)
-
-    private fun publishUnavailable() {
-        _state.value = EqUi(settings.enabled, emptyList(), -1500, 1500, emptyList(), EqSettings.CUSTOM, curveState.curve, curveState.preset, curveState.custom, curveState.customs, modified(), EqBackend.Unavailable)
-    }
-
     private fun reference(): List<Float>? = curveState.custom?.let { n -> curveState.customs.firstOrNull { it.name == n }?.gains }
         ?: curveState.preset?.let { EqCurve.preset(it) }
 
@@ -194,67 +189,33 @@ object EqEngine {
 
     private fun apply() {
         val curve = curveState.curve
-        val d = dp
-        if (d != null) {
-            val ok = Build.VERSION.SDK_INT >= 28 && applyDynamics(d, curve)
-            if (ok) {
-                _state.value = EqUi(
-                    settings.enabled, curve.mapIndexed { i, g -> EqBand(EqCurve.FREQS[i], EqCurve.dbToMb(g)) },
-                    EqCurve.dbToMb(EqCurve.MIN_DB), EqCurve.dbToMb(EqCurve.MAX_DB), emptyList(), EqSettings.CUSTOM,
-                    curve, curveState.preset, curveState.custom, curveState.customs, modified(), EqBackend.Dynamics,
-                )
-                return
-            }
-            d.runCatching { release() }
-            dp = null
-        }
-        val e = eq ?: run { if (prefs != null) publishUnavailable(); return }
-        runCatching {
-            val n = e.numberOfBands.toInt()
-            val presets = e.numberOfPresets.toInt()
-            val (lo, hi) = e.bandLevelRange.let { it[0].toInt() to it[1].toInt() }
-            // The curve wins once the user has touched it; otherwise the legacy preset / sliders behave as before.
-            if (curveActive()) {
-                val centers = (0 until n).map { e.getCenterFreq(it.toShort()) / 1000 }
-                EqCurve.mapToLegacy(curve, centers).forEachIndexed { b, g -> e.setBandLevel(b.toShort(), EqCurve.dbToMb(g).coerceIn(lo, hi).toShort()) }
-            } else if (settings.preset in 0 until presets) {
-                e.usePreset(settings.preset.toShort())
-            } else if (settings.custom.size == n) {
-                settings.custom.forEachIndexed { b, l -> e.setBandLevel(b.toShort(), l.coerceIn(lo, hi).toShort()) }
-            }
-            e.enabled = settings.enabled
-            val range = e.bandLevelRange
-            _state.value = EqUi(
-                enabled = settings.enabled,
-                bands = (0 until n).map { EqBand(e.getCenterFreq(it.toShort()) / 1000, e.getBandLevel(it.toShort()).toInt()) },
-                minLevel = range[0].toInt(),
-                maxLevel = range[1].toInt(),
-                presets = (0 until presets).map { e.getPresetName(it.toShort()) },
-                preset = if (settings.preset in 0 until presets) settings.preset else EqSettings.CUSTOM,
-                curve = curve, curvePreset = curveState.preset, customName = curveState.custom, customs = curveState.customs,
-                modified = modified(), backend = EqBackend.Legacy,
-            )
-        }.onFailure { publishUnavailable() }
+        val rg = trackReplayGain
+        val plan = processor.updateConfig(
+            curve = curve,
+            eqEnabled = settings.enabled,
+            replayGainDb = rg?.gainDb ?: 0f,
+            replayGainPeak = rg?.peak,
+            replayGainEnabled = replayGainEnabled,
+        )
+        _state.value = EqUi(
+            enabled = settings.enabled,
+            bands = curve.mapIndexed { i, g -> EqBand(EqCurve.FREQS[i], EqCurve.dbToMb(g)) },
+            minLevel = EqCurve.dbToMb(EqCurve.MIN_DB),
+            maxLevel = EqCurve.dbToMb(EqCurve.MAX_DB),
+            presets = emptyList(),
+            preset = EqSettings.CUSTOM,
+            curve = curve,
+            curvePreset = curveState.preset,
+            customName = curveState.custom,
+            customs = curveState.customs,
+            modified = modified(),
+            backend = EqBackend.FloatDsp,
+            headroomDb = plan.eqPreampDb,
+            replayGainEnabled = replayGainEnabled,
+            replayGainActiveDb = plan.replayGainDb,
+            bypassed = plan.bypassed,
+        )
     }
-
-    private fun curveActive() = curveState.curve.any { it != 0f } || curveState.custom != null || (curveState.preset != null && curveState.preset != "Flat")
-
-    @androidx.annotation.RequiresApi(28)
-    private fun applyDynamics(d: DynamicsProcessing, curve: List<Float>): Boolean = runCatching {
-        for (b in 0 until EqCurve.BANDS) {
-            val band = d.getPreEqBandByChannelIndex(0, b)
-            band.cutoffFrequency = cutoff(b)
-            band.gain = if (settings.enabled) curve[b] else 0f
-            d.setPreEqBandAllChannelsTo(b, band)
-        }
-        d.enabled = settings.enabled
-    }.isSuccess
-
-    /** Upper cutoff of pre-EQ band [b]: the geometric mean to the next band, and 20 kHz for the last. */
-    private fun cutoff(b: Int): Float =
-        if (b >= EqCurve.BANDS - 1) 20000f else kotlin.math.sqrt(EqCurve.FREQS[b].toFloat() * EqCurve.FREQS[b + 1])
-
-    private fun levels(e: Equalizer) = (0 until e.numberOfBands).map { e.getBandLevel(it.toShort()).toInt() }
 
     // ---- persistence (SharedPreferences, JSON)
 
@@ -289,4 +250,5 @@ object EqEngine {
     }.getOrDefault(CurveState())
 
     private const val KEY_CURVE = "eq_curve"
+    private const val KEY_REPLAY_GAIN = "replay_gain_enabled"
 }

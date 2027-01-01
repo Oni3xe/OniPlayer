@@ -228,14 +228,23 @@ fun SearchScreen(query: String, lib: Library, a: OniActions) {
         HudTextField(
             value = query,
             onValueChange = a::setQuery,
-            label = "Title, artist or album",
+            label = "Title, artist, album, genre, year, composer",
             placeholder = "type to search",
             modifier = Modifier.fillMaxWidth().padding(horizontal = t.spacing.gutter, vertical = t.spacing.s),
         )
         if (query.isNotBlank() && results.isEmpty) {
             HudEmptyState("NO MATCH", Modifier.fillMaxSize()); return@Page
         }
-        val entries = remember(results) {
+        val directSongs = remember(results) {
+            results.songHits.filter { hit ->
+                hit.matchedBy.any {
+                    it == com.oni3xe.oniplayer.data.SearchMatchField.Title ||
+                        it == com.oni3xe.oniplayer.data.SearchMatchField.Artist ||
+                        it == com.oni3xe.oniplayer.data.SearchMatchField.Album
+                }
+            }.map { it.track }
+        }
+        val entries = remember(results, directSongs) {
             buildList {
                 if (results.artists.isNotEmpty()) {
                     add(ListEntry("h-art") { ListHeading("Artists ${results.artists.size}") })
@@ -251,9 +260,31 @@ fun SearchScreen(query: String, lib: Library, a: OniActions) {
                     add(ListEntry("h-alb") { ListHeading("Albums ${results.albums.size}") })
                     results.albums.forEach { album -> add(ListEntry("b:" + album.key) { AlbumRow(album) { a.open(Screen.AlbumScreen(album.key)) } }) }
                 }
-                if (results.songs.isNotEmpty()) {
-                    add(ListEntry("h-song") { ListHeading("Songs ${results.songs.size}") })
-                    addAll(trackEntries(results.songs, a, keyPrefix = "s:"))
+                if (directSongs.isNotEmpty()) {
+                    add(ListEntry("h-song") { ListHeading("Songs ${directSongs.size}") })
+                    addAll(trackEntries(directSongs, a, keyPrefix = "s:"))
+                }
+                results.tagGroups.forEach { group ->
+                    val tag = group.field.label
+                    add(ListEntry("h-tag:" + group.field.name) { ListHeading("$tag ${group.tracks.size}") })
+                    group.tracks.forEachIndexed { idx, track ->
+                        val tagVal = when (group.field) {
+                            com.oni3xe.oniplayer.data.SearchMatchField.Genre -> track.genre
+                            com.oni3xe.oniplayer.data.SearchMatchField.AlbumArtist -> track.albumArtist
+                            com.oni3xe.oniplayer.data.SearchMatchField.Year -> track.year
+                            com.oni3xe.oniplayer.data.SearchMatchField.Composer -> track.composer
+                            else -> ""
+                        }
+                        val sub = "$tag · $tagVal · ${track.artist}"
+                        add(
+                            ListEntry("tag:" + group.field.name + ":" + track.uri) {
+                                OniRow(track.title, sub, artUri = track.uri, showArt = true) {
+                                    a.play(group.tracks, idx)
+                                    a.open(Screen.NowPlaying)
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }

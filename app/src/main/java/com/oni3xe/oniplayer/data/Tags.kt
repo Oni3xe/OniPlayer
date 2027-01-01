@@ -9,11 +9,15 @@ data class RawTags(
     val track: String? = null,
     val disc: String? = null,
     val durationMs: Long? = null,
+    val genre: String? = null,
+    val year: String? = null,
+    val composer: String? = null,
 )
 
 /** Fallback rules for untagged files: file name as title, Unknown artist and album. */
 object TagRules {
     const val UNKNOWN = "Unknown"
+    private val YEAR_REGEX = Regex("""\b(\d{4})\b""")
 
     fun titleFromFile(fileName: String): String {
         val dot = fileName.lastIndexOf('.')
@@ -23,6 +27,12 @@ object TagRules {
 
     /** "3", "3/12", " 03 " -> 3; anything else -> 0 (unknown). */
     fun number(raw: String?): Int = raw?.substringBefore('/')?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: 0
+
+    /** Extracts a 4-digit year ("2020-05-14" -> "2020"), or returns cleaned text if short, else "". */
+    fun year(raw: String?): String {
+        val s = raw.clean() ?: return ""
+        return YEAR_REGEX.find(s)?.groupValues?.get(1) ?: s
+    }
 
     fun toTrack(raw: RawTags, uri: String, fileName: String, folder: String, size: Long, modified: Long) = Track(
         uri = uri,
@@ -37,6 +47,9 @@ object TagRules {
         fileName = fileName,
         size = size,
         modified = modified,
+        genre = raw.genre.clean() ?: "",
+        year = year(raw.year),
+        composer = raw.composer.clean() ?: "",
     )
 
     private fun String?.clean(): String? = this?.trim()?.takeIf { it.isNotEmpty() }
