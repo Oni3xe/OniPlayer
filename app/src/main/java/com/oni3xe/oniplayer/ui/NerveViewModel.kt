@@ -6,6 +6,7 @@ import android.content.IntentSender
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.room.withTransaction
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -28,7 +29,6 @@ import com.oni3xe.oniplayer.export.ExportFormat
 import com.oni3xe.oniplayer.export.ExportOptions
 import com.oni3xe.oniplayer.export.ExportPlace
 import com.oni3xe.oniplayer.export.ExportTrack
-import com.oni3xe.oniplayer.export.M3uParser
 import com.oni3xe.oniplayer.export.PlaylistExporter
 import com.oni3xe.oniplayer.export.SafPaths
 import com.oni3xe.oniplayer.playback.EqEngine
@@ -45,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -332,26 +333,95 @@ class OniViewModel(app: Application) : AndroidViewModel(app), OniActions {
 
     override fun importPlaylist() = request(UiRequest.PickPlaylistFile)
 
-    /** An M3U / M3U8 the user picked: entries matched to library files by path, then file name. */
+    /** An M3U / M3U8 / JSON playlist the user picked: matched by path, then tags, then file name. */
     fun onImport(uri: Uri) {
         val app = getApplication<Application>()
         viewModelScope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) {
-                    val bytes = app.contentResolver.openInputStream(uri)?.use { readCapped(it, 2 * 1024 * 1024) } ?: error("unreadable")
-                    val text = String(bytes, Charsets.UTF_8)
-                    val entries = M3uParser.entries(text)
-                    val tracks = library.value.tracks
-                    val idx = M3uParser.match(entries, tracks.map { pathOf(it) })
-                    val name = displayName(uri)?.substringBeforeLast('.')?.ifBlank { null } ?: "Imported"
-                    val id = db.playlists().insert(Playlist(name = name, editedAt = System.currentTimeMillis()))
-                    if (idx.isNotEmpty()) db.playlists().add(id, idx.map { tracks[it].uri })
-                    Triple(name, idx.size, entries.size)
+                    // JSON exports can embed artwork, so allow more than a plain path list needs.
+                    val bytes = app.contentResolver.openInputStream(uri)?.use { readCapped(it, 64 * 1024 * 1024) } ?: error("unreadable")
+                    val playlist = com.oni3xe.oniplayer.export.PlaylistImporter.parse(bytes)
+                    // If a scan is running, let it finish before matching against the library.
+                    kotlinx.coroutines.withTimeoutOrNull(60_000) { _ui.first { !it.scanning } }
+                    val root = rootAbsolute
+                    val playlistDir = runCatching {
+                        val rootId = prefs.rootUri?.let { DocumentsContract.getTreeDocumentId(Uri.parse(it)) }
+                        if (rootId != null && uri.authority == EXTERNAL_STORAGE) SafPaths.relativeDir(rootId, DocumentsContract.getDocumentId(uri)) else null
+                    }.getOrNull()
+
+                    // Read the database itself: the UI flow may not have emitted yet when the app has just started.
+                    val reader = com.oni3xe.oniplayer.export.TrackIdentityReader.get(app)
+                    var tracks = db.tracks().all()
+                    fun matchNow(): com.oni3xe.oniplayer.export.ImportResult {
+                        val snapshot = tracks
+                        return com.oni3xe.oniplayer.export.PlaylistImporter.match(
+                            playlist.entries, snapshot, root, playlistDir,
+                            identity = { i -> reader.read(snapshot[i]) },
+                        )
+                    }
+                    var matched = matchNow()
+                    // Files may have been added since the last scan (or the new install has not scanned yet).
+                    val tree = prefs.rootUri
+                    if (matched.unmatched.isNotEmpty() && tree != null && !_ui.value.scanning) {
+                        _ui.update { it.copy(scanning = true, scanStatus = "SCANNING") }
+                        try {
+                            val status = runCatching { scanner.scan(Uri.parse(tree)) }
+                            status.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+                            _ui.update { it.copy(scanStatus = status.fold(
+                                { "" + it.total + " FILES  +" + it.added + "  ~" + it.updated + "  -" + it.removed },
+                                { "SCAN FAILED: " + it.javaClass.simpleName },
+                            )) }
+                        } finally {
+                            _ui.update { it.copy(scanning = false) }
+                        }
+                        val refreshed = db.tracks().all()
+                        if (refreshed != tracks) {
+                            tracks = refreshed
+                            matched = matchNow()
+                        }
+                    }
+                    reader.save()
+                    val name = displayName(uri)?.substringBeforeLast('.')?.ifBlank { null } ?: playlist.name ?: "Imported"
+                    val allMatched = matched.unmatched.isEmpty()
+                    if (allMatched) saveImportedPlaylist(name, matched.matched.map { tracks[it].uri })
+                    Dialog.ImportResult(
+                        name = name,
+                        entries = playlist.entries,
+                        decisions = matched.decisions,
+                        library = tracks,
+                        saved = allMatched,
+                    )
                 }
             }
+            result.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
             result.fold(
-                { (name, hit, total) -> notice("IMPORTED " + name.uppercase() + " · " + hit + "/" + total + " MATCHED") },
+                { r -> _ui.update { it.copy(dialog = r) } },
                 { notice("!! IMPORT FAILED: " + it.javaClass.simpleName) },
+            )
+        }
+    }
+
+    private suspend fun saveImportedPlaylist(name: String, uris: List<String>) {
+        db.withTransaction<Unit> {
+            val id = db.playlists().insert(Playlist(name = name, editedAt = System.currentTimeMillis()))
+            if (uris.isNotEmpty()) db.playlists().add(id, uris)
+        }
+    }
+
+    override fun finishPlaylistImport(name: String, uris: List<String>) {
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val existing = db.tracks().all().mapTo(HashSet()) { it.uri }
+                    check(uris.all { it in existing }) { "A selected track is no longer in the library" }
+                    saveImportedPlaylist(name, uris)
+                }
+            }
+            result.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+            result.fold(
+                { notice("IMPORTED " + name.uppercase() + " · " + uris.size + " TRACKS") },
+                { notice("!! IMPORT FAILED: " + (it.message ?: it.javaClass.simpleName)) },
             )
         }
     }
@@ -497,11 +567,16 @@ class OniViewModel(app: Application) : AndroidViewModel(app), OniActions {
     private fun render(listId: Long, options: ExportOptions, destDir: String?): com.oni3xe.oniplayer.export.ExportResult? {
         val (name, tracks) = listTracks(listId) ?: return null
         val byPath = HashMap<String, Track>()
-        val entries = tracks.map { t -> exportTrack(t).also { byPath[it.path] = t } }
+        val reader = com.oni3xe.oniplayer.export.TrackIdentityReader.get(getApplication())
+        val entries = tracks.map { t ->
+            val id = reader.read(t)
+            exportTrack(t).copy(mbid = id.mbids.joinToString(";"), isrc = id.isrc).also { byPath[it.path] = t }
+        }
+        reader.save()
         val artByAlbum = HashMap<String, ExportArt?>()
         val app = getApplication<Application>()
         return PlaylistExporter.render(
-            name, entries, options, ExportPlace(rootAbsolute, destDir),
+            name, entries, options.copy(extended = true), ExportPlace(rootAbsolute, destDir),
             exportedAtIso = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString(),
         ) { et ->
             val t = byPath[et.path] ?: return@render null
@@ -654,7 +729,7 @@ class OniViewModel(app: Application) : AndroidViewModel(app), OniActions {
 
         fun pathOf(t: Track): String = if (t.folder.isEmpty()) t.fileName else t.folder + "/" + t.fileName
 
-        fun exportTrack(t: Track) = ExportTrack(t.title, t.artist, t.album, t.albumArtist, t.trackNo, t.discNo, t.durationMs, pathOf(t))
+        fun exportTrack(t: Track) = ExportTrack(t.title, t.artist, t.album, t.albumArtist, t.trackNo, t.discNo, t.durationMs, pathOf(t), size = t.size)
 
         fun imageMime(b: ByteArray): String? = when {
             b.size > 3 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() -> "image/jpeg"
