@@ -58,6 +58,7 @@ fun OniDialogs(dialog: Dialog?, playlists: List<PlaylistView>, a: OniActions) {
             Text(dialog.text, style = t.type.data, color = if (dialog.text.startsWith("!!")) t.colors.error else t.colors.cyan)
             HudWindowButtonRow(listOf(HudRowButton("OK", onClick = close)))
         }
+        is Dialog.ImportResult -> PlaylistImportDialog(dialog, a)
         is Dialog.NewPlaylist -> NamePrompt("New playlist", "", "Create", close) { a.newPlaylist(it, dialog.uris) }
         is Dialog.Rename -> NamePrompt("Rename playlist", dialog.name, "Rename", close) { a.renamePlaylist(dialog.id, it) }
         is Dialog.PlaylistMenu -> Panel(dialog.name, close) {
@@ -149,4 +150,9 @@ internal fun PanelBody(title: String, scroll: Boolean = true, content: @Composab
         Text("// ${title.uppercase()}", style = t.type.header, color = t.colors.red)
         content()
     }
+}
+
+@Composable
+internal fun PanelBodyImport(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    ComposeDialog(onDismissRequest = onDismiss) { PanelBody("Playlist import", scroll = false, content = content) }
 }

@@ -133,7 +133,7 @@ class TagRepository(private val context: Context, private val db: OniDb) {
             }
         }
         val f = fields.normalized()
-        val raw = RawTags(f.title, f.artist, f.album, f.albumArtist, f.track, f.disc, track.durationMs)
+        val raw = RawTags(f.title, f.artist, f.album, f.albumArtist, f.track, f.disc, track.durationMs, f.genre, f.year, track.composer)
         // The file's bytes changed, so the stored chunk hash is stale: "" until the next scan recomputes it. The id stays.
         db.tracks().upsert(listOf(TagRules.toTrack(raw, track.uri, track.fileName, track.folder, size, modified).copy(trackId = track.trackId)))
     }

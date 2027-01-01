@@ -96,7 +96,7 @@ object EqCurve {
 data class CustomEq(val name: String, val gains: List<Float>)
 
 /** What the EQ screen shows about where the sound is shaped. */
-enum class EqBackend { Dynamics, Legacy, Unavailable }
+enum class EqBackend { FloatDsp, Dynamics, Legacy, Unavailable }
 
 /** Picks the backend: DynamicsProcessing (API 28+) first, then the legacy Equalizer, else unavailable. */
 object EqBackendChoice {

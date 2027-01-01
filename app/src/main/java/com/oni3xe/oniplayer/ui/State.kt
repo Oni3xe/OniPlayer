@@ -50,6 +50,15 @@ sealed interface Dialog {
     data object ExitConfirm : Dialog
     /** Short status line ("TAGS WRITTEN", "!! WRITE FAILED: ..."). */
     data class Notice(val text: String) : Dialog
+    /** Playlist import summary and review. Unresolved imports are saved only when the user confirms. */
+    data class ImportResult(
+        val name: String,
+        val entries: List<com.oni3xe.oniplayer.export.ImportEntry>,
+        val decisions: List<com.oni3xe.oniplayer.export.ImportDecision>,
+        val library: List<Track>,
+        val saved: Boolean = false,
+        val session: String = java.util.UUID.randomUUID().toString(),
+    ) : Dialog
     /** Long-press on a playlist: Edit, Rename, Delete, Add to another playlist. */
     data class PlaylistMenu(val id: Long, val name: String) : Dialog
     /** Picker of the other playlists that receive this playlist's tracks. */
@@ -226,6 +235,7 @@ interface OniActions {
     fun movePlaylistItem(playlistId: Long, from: Int, to: Int) {}
     fun removePlaylistItem(playlistId: Long, itemId: Long) {}
     fun eqEnabled(on: Boolean) {}
+    fun replayGainEnabled(on: Boolean) {}
     fun eqPreset(index: Int) {}
     fun eqBand(band: Int, level: Int) {}
     fun eqCurveBand(band: Int, db: Float) {}
@@ -264,6 +274,7 @@ interface OniActions {
     fun setListSort(sort: ListSort) {}
     fun togglePin(id: Long) {}
     fun importPlaylist() {}
+    fun finishPlaylistImport(name: String, uris: List<String>) {}
     fun startCreate(seedUris: List<String> = emptyList()) {}
     fun startAddTo(listId: Long) {}
     fun updateCreate(change: (CreateUi) -> CreateUi) {}

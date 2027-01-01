@@ -1,14 +1,21 @@
 package com.oni3xe.oniplayer.playback
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
-import androidx.media3.common.AudioAttributes
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
-import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Metadata
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
@@ -28,11 +35,19 @@ import kotlinx.coroutines.withContext
 
 /**
  * ExoPlayer in a MediaSessionService: background playback with notification and lock-screen
- * controls (Media3 defaults: play/pause, prev, next, seek). Audio focus is handled (pause on loss)
- * and becoming-noisy pauses. The queue, index, position, shuffle and repeat are saved on every
- * change and every few seconds while playing, so a force-stop loses at most a few seconds.
+ * controls (Media3 defaults: play/pause, prev, next, seek).
+ *
+ * Audio path:
+ * - Custom [DefaultRenderersFactory] with [DefaultAudioSink] float output enabled (32-bit float PCM
+ *   at the source sample rate, preserving 24-bit FLAC/ALAC dynamic range without 16-bit truncation
+ *   or needless resampling).
+ * - In-process [FloatEqAudioProcessor] for bit-transparent bypass when flat and clipping-free
+ *   headroom-compensated EQ + optional peak-protected ReplayGain when active.
+ * - Decoder fallback enabled so high-res FLAC/ALAC falls back cleanly if a platform codec rejects it.
+ * - Gapless playback preserved across MediaItem transitions via DefaultExtractorsFactory.
+ * - Audio focus ducks strictly by attenuation (never > 1.0 gain) and becoming-noisy pauses.
  */
-@OptIn(UnstableApi::class) // audio session id for the Equalizer
+@OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
     private val scope = MainScope()
     private var session: MediaSession? = null
@@ -47,7 +62,24 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         store = QueueStore(File(filesDir, "queue.txt"))
-        val player = ExoPlayer.Builder(this)
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(true)
+                .setAudioProcessors(arrayOf(EqEngine.processor))
+                .build()
+        }
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setEnableDecoderFallback(true)
+
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+
+        val player = ExoPlayer.Builder(this, renderersFactory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(this, extractorsFactory))
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
                 /* handleAudioFocus = */ true,
@@ -83,6 +115,11 @@ class PlaybackService : MediaSessionService() {
                 countedId = mediaItem?.mediaId
                 heardMs = 0
                 counted = false
+                EqEngine.setTrackReplayGain(null)
+            }
+
+            override fun onMetadata(metadata: Metadata) {
+                ReplayGainParser.fromMetadata(metadata)?.let { EqEngine.setTrackReplayGain(it) }
             }
 
             override fun onEvents(player: Player, events: Player.Events) {

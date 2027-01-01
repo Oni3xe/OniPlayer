@@ -393,7 +393,7 @@ fun BoxScope.ExportSheet(e: ExportUi, playlists: List<PlaylistView>, lib: Librar
     val l = remember(playlists, lib, extras.stats, e.listId) { listSummaries(playlists, lib, extras).firstOrNull { it.id == e.listId } } ?: return
     val o = e.options
     val preview = remember(l, o, extras.rootAbsolute) {
-        PlaylistExporter.render(l.name, l.tracks.map { OniViewModel.exportTrack(it) }, o, ExportPlace(extras.rootAbsolute, OniViewModel.DEFAULT_DEST))
+        PlaylistExporter.render(l.name, l.tracks.map { OniViewModel.exportTrack(it) }, o.copy(extended = true), ExportPlace(extras.rootAbsolute, OniViewModel.DEFAULT_DEST))
     }
     Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.62f)).hudPress(rememberHudPress(), role = null) { a.closeExport() })
     val land = LocalLandscape.current

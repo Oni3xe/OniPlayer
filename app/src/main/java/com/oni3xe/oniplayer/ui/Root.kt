@@ -122,7 +122,7 @@ fun OniRoot(vm: OniViewModel) {
                         playlistImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
                     is UiRequest.PickImage -> { imageForCover = r.forCover; imagePicker.launch(arrayOf("image/jpeg", "image/png")) }
-                    UiRequest.PickPlaylistFile -> importer.launch(arrayOf("audio/x-mpegurl", "audio/mpegurl", "application/vnd.apple.mpegurl", "application/x-mpegurl", "text/plain", "application/octet-stream"))
+                    UiRequest.PickPlaylistFile -> importer.launch(arrayOf("application/json", "audio/x-mpegurl", "audio/mpegurl", "application/vnd.apple.mpegurl", "application/x-mpegurl", "text/plain", "application/octet-stream"))
                     is UiRequest.WriteConsent -> consent.launch(IntentSenderRequest.Builder(r.sender).build())
                 }
             }

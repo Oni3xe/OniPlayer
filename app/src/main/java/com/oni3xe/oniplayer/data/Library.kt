@@ -10,8 +10,29 @@ data class Artist(val name: String, val albums: List<Album>) {
 
 data class FolderView(val path: String, val folders: List<String>, val tracks: List<Track>)
 
-data class SearchResults(val artists: List<Artist>, val albums: List<Album>, val songs: List<Track>) {
-    val isEmpty: Boolean get() = artists.isEmpty() && albums.isEmpty() && songs.isEmpty()
+/** Which field of a track matched a search query. */
+enum class SearchMatchField(val label: String) {
+    Title("TITLE"),
+    Artist("ARTIST"),
+    Album("ALBUM"),
+    AlbumArtist("ALBUM ARTIST"),
+    Genre("GENRE"),
+    Year("YEAR"),
+    Composer("COMPOSER"),
+}
+
+data class SongSearchHit(val track: Track, val matchedBy: List<SearchMatchField>)
+
+data class TagSearchGroup(val field: SearchMatchField, val tracks: List<Track>)
+
+data class SearchResults(
+    val artists: List<Artist>,
+    val albums: List<Album>,
+    val songs: List<Track>,
+    val songHits: List<SongSearchHit> = emptyList(),
+    val tagGroups: List<TagSearchGroup> = emptyList(),
+) {
+    val isEmpty: Boolean get() = artists.isEmpty() && albums.isEmpty() && songs.isEmpty() && tagGroups.isEmpty()
 }
 
 /** Pure, immutable views over the indexed tracks for the four tabs and search. */
@@ -43,15 +64,46 @@ class Library(val tracks: List<Track>) {
         return FolderView(path, subs.toList(), here.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER, Track::fileName)))
     }
 
-    /** One query over title, artist and album; results grouped by type. */
+    /**
+     * One query over title, artist, album, album artist, genre, year and composer.
+     * Results are grouped by type and tagged with which fields matched.
+     */
     fun search(query: String): SearchResults {
         val q = query.trim()
         if (q.isEmpty()) return SearchResults(emptyList(), emptyList(), emptyList())
-        fun String.hit() = contains(q, ignoreCase = true)
+        fun String.hit() = isNotEmpty() && contains(q, ignoreCase = true)
+
+        val hits = ArrayList<SongSearchHit>()
+        val byGenre = ArrayList<Track>()
+        val byAlbumArtist = ArrayList<Track>()
+        val byYear = ArrayList<Track>()
+        val byComposer = ArrayList<Track>()
+
+        for (t in songs) {
+            val matched = ArrayList<SearchMatchField>(4)
+            if (t.title.hit()) matched += SearchMatchField.Title
+            if (t.artist.hit()) matched += SearchMatchField.Artist
+            if (t.album.hit()) matched += SearchMatchField.Album
+            if (t.albumArtist.hit()) { matched += SearchMatchField.AlbumArtist; byAlbumArtist += t }
+            if (t.genre.hit()) { matched += SearchMatchField.Genre; byGenre += t }
+            if (t.year.hit()) { matched += SearchMatchField.Year; byYear += t }
+            if (t.composer.hit()) { matched += SearchMatchField.Composer; byComposer += t }
+            if (matched.isNotEmpty()) hits += SongSearchHit(t, matched)
+        }
+
+        val groups = buildList {
+            if (byGenre.isNotEmpty()) add(TagSearchGroup(SearchMatchField.Genre, byGenre))
+            if (byAlbumArtist.isNotEmpty()) add(TagSearchGroup(SearchMatchField.AlbumArtist, byAlbumArtist))
+            if (byYear.isNotEmpty()) add(TagSearchGroup(SearchMatchField.Year, byYear))
+            if (byComposer.isNotEmpty()) add(TagSearchGroup(SearchMatchField.Composer, byComposer))
+        }
+
         return SearchResults(
             artists = artists.filter { a -> a.name.hit() || a.tracks.any { it.artist.hit() } },
             albums = albums.filter { it.title.hit() },
-            songs = songs.filter { it.title.hit() || it.artist.hit() || it.album.hit() },
+            songs = hits.map { it.track },
+            songHits = hits,
+            tagGroups = groups,
         )
     }
 

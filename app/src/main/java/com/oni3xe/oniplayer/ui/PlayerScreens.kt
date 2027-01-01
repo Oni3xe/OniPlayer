@@ -512,7 +512,19 @@ fun EqScreen(eq: EqUi?, a: OniActions) {
         val graphOn = usable && eq.enabled
         val left: @Composable ColumnScope.(Dp) -> Unit = { graphH ->
             ChromekitToggleRow("Equalizer on (off = bypass)", eq.enabled) { a.eqEnabled(it) }
+            ChromekitToggleRow("ReplayGain (peak-protected)", eq.replayGainEnabled) { a.replayGainEnabled(it) }
             val engine = when (eq.backend) {
+                EqBackend.FloatDsp -> {
+                    val status = when {
+                        eq.bypassed -> "BYPASS · BIT-TRANSPARENT"
+                        eq.headroomDb < -0.01f -> "HEADROOM %.1f dB · LIMITER ARMED".format(eq.headroomDb)
+                        else -> "ACTIVE · 0.0 dB HEADROOM"
+                    }
+                    val rg = if (eq.replayGainEnabled && kotlin.math.abs(eq.replayGainActiveDb) >= 0.01f) {
+                        " · RG %+.1f dB".format(eq.replayGainActiveDb)
+                    } else ""
+                    "ENGINE · 32-BIT FLOAT DSP · $status$rg"
+                }
                 EqBackend.Dynamics -> "ENGINE · 10-BAND CURVE"
                 EqBackend.Legacy -> "ENGINE · DEVICE EQ (CURVE MAPPED)"
                 EqBackend.Unavailable -> "ENGINE · NONE"

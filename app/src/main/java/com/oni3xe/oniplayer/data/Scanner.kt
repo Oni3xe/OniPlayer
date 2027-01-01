@@ -11,12 +11,12 @@ import android.provider.DocumentsContract
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Formats Media3/ExoPlayer plays natively: FLAC, MP3, AAC/M4A, OGG/Opus, WAV. */
+/** Formats Media3/ExoPlayer plays natively: FLAC, ALAC/M4A, MP3, AAC, OGG/Opus, WAV, AIFF. */
 object AudioFormats {
-    val extensions = setOf("flac", "mp3", "m4a", "aac", "ogg", "oga", "opus", "wav")
+    val extensions = setOf("flac", "alac", "mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "aif", "aiff")
     private val mimes = setOf(
-        "audio/flac", "audio/x-flac", "audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a", "audio/aac",
-        "audio/aacp", "audio/ogg", "application/ogg", "audio/opus", "audio/wav", "audio/x-wav", "audio/wave",
+        "audio/flac", "audio/x-flac", "audio/alac", "audio/x-alac", "audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a", "audio/aac",
+        "audio/aacp", "audio/ogg", "application/ogg", "audio/opus", "audio/wav", "audio/x-wav", "audio/wave", "audio/aiff", "audio/x-aiff",
     )
 
     fun isAudio(name: String, mime: String?): Boolean {
@@ -87,7 +87,12 @@ class Scanner(private val context: Context, private val db: OniDb) {
         val oldByUri = existing.associateBy { it.uri }
         val byUri = files.associateBy { it.stamp.uri }
         val plan = Rescan.plan(existing.map { FileStamp(it.uri, it.size, it.modified) }, files.map { it.stamp })
-        val toRead = plan.add + plan.update
+        val scanPrefs = Prefs(context).raw
+        val needsMetaBackfill = scanPrefs.getInt("meta_version", 0) < 1
+        val backfill = if (needsMetaBackfill) {
+            existing.filter { it.uri in byUri && it.genre.isEmpty() && it.year.isEmpty() && it.composer.isEmpty() }.map { it.uri }
+        } else emptyList()
+        val toRead = (plan.add + plan.update + backfill).distinct()
         val addedAt = if (existing.isEmpty()) 0L else System.currentTimeMillis()
         val stats = db.stats()
         val batch = ArrayList<Track>()
@@ -111,6 +116,7 @@ class Scanner(private val context: Context, private val db: OniDb) {
         val reconciler = LibraryReconciler(db, hasher, flag) { old, new, name -> backups.rekey(old, new, name) }
         val report = reconciler.reconcile(states, fresh, complete = walked.complete)
         reconciler.backfillHashes(byUri.keys)
+        if (needsMetaBackfill && walked.complete) scanPrefs.edit().putInt("meta_version", 1).apply()
         ScanLog.info("scan files=" + files.size + " added=" + fresh.size + " updated=" + plan.update.size + " walkComplete=" + walked.complete)
         ScanResult(files.size, fresh.size, plan.update.size, report.pruned, report.moved, report.merged)
     }
@@ -186,6 +192,10 @@ class Scanner(private val context: Context, private val db: OniDb) {
                 track = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER),
                 disc = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER),
                 durationMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull(),
+                genre = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE),
+                year = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)
+                    ?: r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE),
+                composer = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COMPOSER),
             )
         } catch (_: Exception) {
             RawTags()

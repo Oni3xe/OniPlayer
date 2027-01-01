@@ -44,6 +44,9 @@ data class Track(
     val trackId: String = UUID.randomUUID().toString(),
     /** Hash of two small audio chunks (see [Fingerprint]); "" = not computed yet. */
     @ColumnInfo(defaultValue = "") val chunkHash: String = "",
+    @ColumnInfo(defaultValue = "") val genre: String = "",
+    @ColumnInfo(defaultValue = "") val year: String = "",
+    @ColumnInfo(defaultValue = "") val composer: String = "",
 ) {
     /** Normalized title / artist / album / track number: the tag part of the move fingerprint. */
     val tagKey: String get() = Fingerprint.tagKey(title, artist, album, trackNo)
@@ -222,7 +225,7 @@ abstract class PlaylistDao {
  */
 @Database(
     entities = [Track::class, Playlist::class, PlaylistItem::class, TrackStats::class],
-    version = 4,
+    version = 5,
     exportSchema = true,
     autoMigrations = [AutoMigration(from = 1, to = 2)],
 )
@@ -236,7 +239,7 @@ abstract class OniDb : RoomDatabase() {
 
         fun get(context: Context): OniDb = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, OniDb::class.java, "oniplayer.db")
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build().also { instance = it }
         }
     }
@@ -256,5 +259,14 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
 val MIGRATION_3_4 = object : Migration(3, 4) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE playlists ADD COLUMN coverPath TEXT NOT NULL DEFAULT ''")
+    }
+}
+
+/** v5 (tag search): tracks.genre, tracks.year, tracks.composer. Existing rows keep everything and get "". */
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE tracks ADD COLUMN genre TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE tracks ADD COLUMN year TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE tracks ADD COLUMN composer TEXT NOT NULL DEFAULT ''")
     }
 }

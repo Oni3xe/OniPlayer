@@ -93,7 +93,7 @@ class PlaylistFeaturesTest {
             v3.version = 3
         }
         val db = Room.databaseBuilder(ctx, OniDb::class.java, "mig-v3.db").allowMainThreadQueries()
-            .addMigrations(com.oni3xe.oniplayer.data.MIGRATION_2_3, com.oni3xe.oniplayer.data.MIGRATION_3_4).build()
+            .addMigrations(com.oni3xe.oniplayer.data.MIGRATION_2_3, com.oni3xe.oniplayer.data.MIGRATION_3_4, com.oni3xe.oniplayer.data.MIGRATION_4_5).build()
         try {
             val p = runBlocking { db.playlists().all() }.single()
             assertEquals("Old", p.name)

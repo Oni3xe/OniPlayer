@@ -22,6 +22,8 @@ data class ExportOptions(
     val header: Boolean = true,
     /** Embed album artwork as base64 (JSON only). */
     val embedArtwork: Boolean = true,
+    /** Additional matching data for OniPlayer; other players ignore these M3U comment lines. */
+    val extended: Boolean = false,
 )
 
 /** One embedded picture: raw bytes and MIME type. */
@@ -37,6 +39,9 @@ data class ExportTrack(
     val discNo: Int,
     val durationMs: Long,
     val path: String,
+    val size: Long = 0,
+    val mbid: String = "",
+    val isrc: String = "",
 )
 
 /**
@@ -88,12 +93,24 @@ object PlaylistExporter {
     }
 
     private fun m3u(name: String, tracks: List<ExportTrack>, o: ExportOptions, place: ExportPlace): String = buildString {
-        if (o.extinf || o.header) append("#EXTM3U\n")
+        if (o.extinf || o.header || o.extended) append("#EXTM3U\n")
         if (o.header) append("#PLAYLIST:").append(oneLine(name)).append('\n')
         for (t in tracks) {
             if (o.extinf) {
                 val secs = if (t.durationMs > 0) (t.durationMs + 500) / 1000 else -1
                 append("#EXTINF:").append(secs).append(',').append(oneLine(t.artist)).append(" - ").append(oneLine(t.title)).append('\n')
+            }
+            if (o.extended) {
+                val safe = o.format == ExportFormat.M3U
+                fun field(key: String, value: String) {
+                    if (value.isNotBlank()) append(key).append(':').append(PlaylistImporter.encodeField(value, safe)).append('\n')
+                }
+                field("#EXTALB", t.album)
+                if (t.durationMs > 0) field("#EXT-ONI-DURATION", t.durationMs.toString())
+                if (t.size > 0) field("#EXT-ONI-SIZE", t.size.toString())
+                field("#EXT-ONI-REL", t.path)
+                field("#EXT-ONI-MBID", t.mbid)
+                field("#EXT-ONI-ISRC", t.isrc)
             }
             append(entryPath(t.path, o.paths, place)).append('\n')
         }
@@ -134,6 +151,12 @@ object PlaylistExporter {
                     .append(", \"disc\": ").append(t.discNo)
                     .append(", \"durationMs\": ").append(t.durationMs)
                     .append(", \"path\": ").append(q(entryPath(t.path, o.paths, place)))
+                if (o.extended) {
+                    if (t.size > 0) sb.append(", \"size\": ").append(t.size)
+                    sb.append(", \"relativePath\": ").append(q(t.path))
+                    if (t.mbid.isNotBlank()) sb.append(", \"mbid\": ").append(q(t.mbid))
+                    if (t.isrc.isNotBlank()) sb.append(", \"isrc\": ").append(q(t.isrc))
+                }
                 if (o.embedArtwork) sb.append(", \"art\": ").append(refs[i]?.let(::q) ?: "null")
                 sb.append(" }").append(if (i < tracks.size - 1) ",\n" else "\n")
             }
@@ -221,18 +244,18 @@ object M3uParser {
         .toList()
 
     /**
-     * Matches each entry to a library path (root-relative): a path match first, then the file name.
-     * Unmatched entries are dropped. Returns indexes into [libraryPaths].
+     * Matches each entry to a library path (root-relative): normalized path, then a unique file name.
+     * Ambiguous and unmatched entries are dropped. Returns indexes into [libraryPaths].
      */
     fun match(entries: List<String>, libraryPaths: List<String>): List<Int> {
-        val byName = HashMap<String, MutableList<Int>>()
-        libraryPaths.forEachIndexed { i, p -> byName.getOrPut(p.substringAfterLast('/').lowercase()) { ArrayList() } += i }
-        return entries.mapNotNull { e ->
-            val clean = e.removePrefix("file://").split('/').filter { it.isNotEmpty() && it != "." && it != ".." }.joinToString("/")
-            val name = clean.substringAfterLast('/').lowercase()
-            val candidates = byName[name] ?: return@mapNotNull null
-            candidates.firstOrNull { libraryPaths[it].equals(clean, true) || clean.endsWith("/" + libraryPaths[it], true) || libraryPaths[it].endsWith("/$clean", true) }
-                ?: candidates.first()
+        val library = libraryPaths.mapIndexed { i, p ->
+            com.oni3xe.oniplayer.data.Track(
+                uri = "library:" + i, title = "", artist = "", album = "", albumArtist = "",
+                trackNo = 0, discNo = 0, durationMs = 0,
+                folder = p.substringBeforeLast('/', ""), fileName = p.substringAfterLast('/'),
+                size = 0, modified = 0,
+            )
         }
+        return PlaylistImporter.match(entries.mapIndexed { i, e -> ImportEntry(i + 1, e) }, library).matched
     }
 }
